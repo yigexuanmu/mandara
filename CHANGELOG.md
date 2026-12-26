@@ -6,6 +6,14 @@ About → What's new shows it too.
 
 ## Unreleased
 
+## 0.65.0 — 2026-12-26
+
+The changes in this release, taken from its commit history.
+
+### Changes
+
+- Port noctalia M3 colour service.
+
 ## 0.64.1 — 2026-12-26
 
 Sliders that move with your music are smooth, take less work and can be tuned,

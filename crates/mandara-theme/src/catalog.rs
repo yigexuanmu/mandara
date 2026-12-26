@@ -334,6 +334,10 @@ pub fn expand(s: &Seeds, dark: bool, name: &str, oled: bool) -> MandaraPalette {
         on_surface,
         on_surface_variant,
         outline,
+        error: s.error.map(harmonized).unwrap_or_else(|| status(0.72, 0.16, 28.0)),
+        surface_variant: variant,
+        primary_fixed_dim: primary,
+        secondary_fixed_dim: secondary,
         primary,
         on_primary,
         primary_container: surface.mix(primary, if dark { 0.3 } else { 0.18 }),
@@ -345,6 +349,9 @@ pub fn expand(s: &Seeds, dark: bool, name: &str, oled: bool) -> MandaraPalette {
         urgent_coral: s.error.map(harmonized).unwrap_or_else(|| status(0.72, 0.16, 28.0)),
         success_emerald: s.success.map(harmonized).unwrap_or_else(|| status(0.76, 0.15, 158.0)),
         warning_amber: s.warning.map(harmonized).unwrap_or_else(|| status(0.83, 0.15, 78.0)),
+        m3_palette: None,
+        terminal_colors: crate::palette::TerminalColors::Palette,
+        pure_black_dark: false,
     }
 }
 

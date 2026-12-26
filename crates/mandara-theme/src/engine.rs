@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::Color;
 use crate::material::{SchemeVariant, SeedColor, extract_seeds, palette_from_seed};
-use crate::palette::{MandaraPalette, PaletteAdjustments, comment_safe_name};
+use crate::palette::{MandaraPalette, PaletteAdjustments, TerminalColors, comment_safe_name};
 use crate::catalog::{self, DEFAULT_THEME};
 
 /// Duration of a full-shell palette crossfade.
@@ -177,6 +177,10 @@ pub struct ThemeEngine {
     /// The source and look of that resolve, while it is under way and once
     /// it has failed: the fallback shown then is not that source's colours.
     requested: Option<(ThemeSource, bool)>,
+    /// Noctalia's `terminal_colors` choice carried into every derived palette.
+    terminal_colors: TerminalColors,
+    /// Noctalia's `pure_black_dark` for generated M3 dark palettes.
+    pure_black_dark: bool,
 }
 
 impl ThemeEngine {
@@ -199,6 +203,8 @@ impl ThemeEngine {
 
     /// Construct from background-resolved colours without repeating extraction.
     pub fn from_resolved(source: ThemeSource, dark: bool, adjustments: PaletteAdjustments, resolved: ResolvedTheme) -> Self {
+        let terminal_colors = resolved.palette.terminal_colors;
+        let pure_black_dark = resolved.palette.pure_black_dark;
         let to = resolved.palette.adjusted(&adjustments);
         Self {
             source,
@@ -214,6 +220,8 @@ impl ThemeEngine {
             resolved: true,
             resolve_ticket: 0,
             requested: None,
+            terminal_colors,
+            pure_black_dark,
         }
     }
 
@@ -227,6 +235,45 @@ impl ThemeEngine {
 
     pub fn adjustments(&self) -> &PaletteAdjustments {
         &self.adjustments
+    }
+
+    /// ANSI terminal colour style currently applied to derived palettes.
+    pub fn terminal_colors(&self) -> TerminalColors {
+        self.terminal_colors
+    }
+
+    /// Whether generated dark palettes currently collapse to pure black.
+    pub fn pure_black_dark(&self) -> bool {
+        self.pure_black_dark
+    }
+
+    /// Updates Noctalia's `terminal_colors` and `pure_black_dark` derivation
+    /// options. Changes the target palette (and optionally crossfades) when
+    /// either differs.
+    pub fn set_palette_options(
+        &mut self,
+        terminal_colors: TerminalColors,
+        pure_black_dark: bool,
+        animate: bool,
+        now: Instant,
+    ) {
+        if self.terminal_colors == terminal_colors && self.pure_black_dark == pure_black_dark {
+            return;
+        }
+        self.terminal_colors = terminal_colors;
+        self.pure_black_dark = pure_black_dark;
+        self.base = self
+            .base
+            .with_terminal_colors(terminal_colors)
+            .with_pure_black_dark(pure_black_dark);
+        self.cached_adjusted = None;
+        if animate {
+            self.retarget(now);
+        } else {
+            self.to = self.adjusted();
+            self.from = self.to.clone();
+            self.started = None;
+        }
     }
 
     pub fn seeds(&self) -> &[SeedColor] {
@@ -301,7 +348,10 @@ impl ThemeEngine {
     pub fn apply_resolved(&mut self, source: ThemeSource, dark: bool, resolved: ResolvedTheme, now: Instant) {
         self.source = source;
         self.dark = dark;
-        self.base = resolved.palette;
+        self.base = resolved
+            .palette
+            .with_terminal_colors(self.terminal_colors)
+            .with_pure_black_dark(self.pure_black_dark);
         self.seeds = resolved.seeds;
         self.resolved = true;
         self.retarget(now);
@@ -403,6 +453,40 @@ mod tests {
 
         engine.adjustments = PaletteAdjustments::default();
         assert_eq!(engine.adjusted(), plain, "a reverted adjustment must invalidate the cache");
+    }
+
+    #[test]
+    fn palette_options_reach_the_target_in_both_modes() {
+        let source = ThemeSource::Seed { color: Color::hex("#abc9f1"), variant: SchemeVariant::Fidelity };
+        let mut engine = ThemeEngine::new(source.clone(), true, PaletteAdjustments::default());
+        let plain = engine.target().clone();
+        assert_eq!(plain.terminal_colors, TerminalColors::Palette);
+        assert!(!plain.pure_black_dark);
+
+        engine.set_palette_options(TerminalColors::Standard, true, false, Instant::now());
+        let tuned = engine.target();
+        assert_eq!(tuned.terminal_colors, TerminalColors::Standard);
+        assert!(tuned.pure_black_dark);
+        assert_eq!(tuned.surface_base.to_hex(), "#000000");
+        assert_ne!(crate::templates::ansi(tuned), crate::templates::ansi(&plain));
+
+        // Background transitions keep the options: a re-resolve applies them.
+        let resolved = source.resolve(true).unwrap();
+        engine.apply_resolved(source.clone(), true, resolved, Instant::now());
+        assert_eq!(engine.target().terminal_colors, TerminalColors::Standard);
+        assert!(engine.target().pure_black_dark);
+        assert_eq!(engine.target().surface_base.to_hex(), "#000000");
+        // The light look ignores pure black dark.
+        let light = source.resolve(false).unwrap();
+        let mut engine = ThemeEngine::new(source.clone(), false, PaletteAdjustments::default());
+        engine.set_palette_options(TerminalColors::Standard, true, false, Instant::now());
+        engine.apply_resolved(source, false, light.clone(), Instant::now());
+        assert_eq!(engine.target().surface_base, light.palette.surface_base);
+        assert_eq!(engine.target().terminal_colors, TerminalColors::Standard);
+
+        engine.set_palette_options(TerminalColors::Palette, false, false, Instant::now());
+        assert_eq!(engine.target().terminal_colors, TerminalColors::Palette);
+        assert!(!engine.target().pure_black_dark);
     }
 
     #[test]

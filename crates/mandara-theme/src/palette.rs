@@ -1,6 +1,7 @@
 //! The `MandaraPalette` semantic token set and its derivation rules.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::color::{Color, lerp};
@@ -28,6 +29,28 @@ pub fn comment_safe_name(name: &str) -> String {
     out.trim().to_owned()
 }
 
+/// How the 16 ANSI terminal colours are derived for a palette.
+///
+/// * `Palette` (Noctalia's default): the scheme roles separated by Noctalia's
+///   contrast and distinctness rules (`paletteAnsiColors`).
+/// * `Standard`: canonical ANSI hues harmonized toward the primary accent
+///   (`standardAnsiColors`), so red always reads as red.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalColors {
+    #[default]
+    Palette,
+    Standard,
+}
+
+/// Noctalia M3 data behind an M3-generated palette: its full token set and
+/// the six tonal palettes those tokens came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct M3Palette {
+    pub tokens: BTreeMap<String, Color>,
+    pub palettes: crate::noctalia::TonalPaletteSet,
+}
+
 /// Every semantic design token the shell renders with.
 ///
 /// Surfaces form an elevation ladder; glass and rim tokens drive the
@@ -53,6 +76,14 @@ pub struct MandaraPalette {
     pub on_surface: Color,
     pub on_surface_variant: Color,
     pub outline: Color,
+    /// Material 3 error role; used for destructive / error states.
+    pub error: Color,
+    /// Material 3 `surface_variant` role (ANSI normal black).
+    pub surface_variant: Color,
+    /// Material 3 `primary_fixed_dim` role (ANSI normal magenta).
+    pub primary_fixed_dim: Color,
+    /// Material 3 `secondary_fixed_dim` role (ANSI normal cyan).
+    pub secondary_fixed_dim: Color,
 
     // Accents & harmony
     pub primary: Color,
@@ -68,6 +99,20 @@ pub struct MandaraPalette {
     pub urgent_coral: Color,
     pub success_emerald: Color,
     pub warning_amber: Color,
+
+    /// Noctalia M3 tokens and tonal palettes when this palette came from an
+    /// M3 scheme; one shared allocation keeps every palette compact.
+    #[serde(skip)]
+    pub m3_palette: Option<Arc<M3Palette>>,
+    /// Noctalia `terminal_colors` style used when rendering the 16 ANSI
+    /// colours for app themes. A rendering choice, not a colour, so it stays
+    /// out of the palette's serialized wire format.
+    #[serde(skip)]
+    pub terminal_colors: TerminalColors,
+    /// Noctalia `pure_black_dark`: dark Mode M3 backgrounds collapse to pure
+    /// black. Also a derivation option rather than a colour of its own.
+    #[serde(skip)]
+    pub pure_black_dark: bool,
 }
 
 /// Iterates `(token_name, color)` pairs; keeps the Studio swatch matrix,
@@ -86,6 +131,10 @@ macro_rules! palette_tokens {
             on_surface,
             on_surface_variant,
             outline,
+            error,
+            surface_variant,
+            primary_fixed_dim,
+            secondary_fixed_dim,
             primary,
             on_primary,
             primary_container,
@@ -191,6 +240,33 @@ impl MandaraPalette {
         comment_safe_name(&self.name)
     }
 
+    /// Looks up a noctalia Material 3 token by name. Only palettes built from
+    /// an M3 scheme carry the full noctalia token set.
+    pub fn m3(&self, name: &str) -> Option<Color> {
+        self.m3_palette.as_ref().and_then(|m3| m3.tokens.get(name).copied())
+    }
+
+    /// A noctalia M3 token, falling back to a Mandara role for TOML presets
+    /// and Studio-adjusted palettes (which carry no M3 token set).
+    pub fn m3_or(&self, name: &str, fallback: Color) -> Color {
+        self.m3(name).unwrap_or(fallback)
+    }
+
+    /// Returns this palette with the chosen ANSI terminal colour style.
+    pub fn with_terminal_colors(&self, terminal_colors: TerminalColors) -> Self {
+        let mut out = self.clone();
+        out.terminal_colors = terminal_colors;
+        out
+    }
+
+    /// Returns this palette with Noctalia's pure-black dark mode enabled or
+    /// disabled. The transform itself runs in [`MandaraPalette::adjusted`].
+    pub fn with_pure_black_dark(&self, pure_black_dark: bool) -> Self {
+        let mut out = self.clone();
+        out.pure_black_dark = pure_black_dark;
+        out
+    }
+
     /// Recomputes the tokens that are defined relative to `primary`. Call after
     /// overriding `primary` by hand.
     pub fn rederive_accents(&mut self) {
@@ -211,6 +287,9 @@ impl MandaraPalette {
                 MandaraPalette {
                     name: if t < 0.5 { self.name.clone() } else { other.name.clone() },
                     is_dark: if t < 0.5 { self.is_dark } else { other.is_dark },
+                    m3_palette: None,
+                    terminal_colors: if t < 0.5 { self.terminal_colors } else { other.terminal_colors },
+                    pure_black_dark: if t < 0.5 { self.pure_black_dark } else { other.pure_black_dark },
                     $($field: self.$field.mix(other.$field, t),)*
                 }
             };
@@ -218,12 +297,64 @@ impl MandaraPalette {
         palette_tokens!(mix_all)
     }
 
+    /// Runs Noctalia's `applyPureBlackDark` and `applyHighContrast` on this
+    /// palette's M3 token set and maps the transformed tokens back onto the
+    /// Mandara semantic roles. Returns `None` when there is no M3 token set.
+    fn noctalia_transformed(&self, pure_black: bool, high_contrast: bool) -> Option<MandaraPalette> {
+        let m3 = self.m3_palette.as_ref()?;
+        let mut tokens: crate::noctalia::TokenMap = m3
+            .tokens
+            .iter()
+            .map(|(name, color)| (name.clone(), color.to_argb_u32()))
+            .collect();
+        if pure_black && self.is_dark {
+            crate::noctalia::apply_pure_black_dark(&mut tokens);
+        }
+        if high_contrast {
+            crate::noctalia::apply_high_contrast(&mut tokens, self.is_dark);
+        }
+        let mut out = crate::material::palette_from_noctalia(
+            &tokens,
+            self.is_dark,
+            self.name.to_string(),
+            m3.palettes,
+        );
+        out.terminal_colors = self.terminal_colors;
+        out.pure_black_dark = self.pure_black_dark;
+        Some(out)
+    }
+
     /// Applies Studio tuning sliders.
     pub fn adjusted(&self, adj: &PaletteAdjustments) -> MandaraPalette {
-        if adj.is_identity() {
+        let only_contrast = adj.chroma_scale == 1.0
+            && adj.lightness_shift == 0.0
+            && adj.hue_shift == 0.0
+            && adj.glass_opacity.is_none()
+            && adj.rim_intensity == 1.0;
+        let pure_black = self.pure_black_dark && self.is_dark;
+        // With no colour tweaks, an M3 palette applies Noctalia's token-level
+        // pure-black and high-contrast transforms exactly (and keeps the
+        // transformed token set for templates).
+        if only_contrast && (adj.high_contrast || pure_black) {
+            if let Some(out) = self.noctalia_transformed(pure_black, adj.high_contrast) {
+                return out;
+            }
+            if adj.is_identity() {
+                return self.clone();
+            }
+            // A palette without an M3 token set keeps Mandara's own
+            // high-contrast pass below.
+        } else if adj.is_identity() {
             return self.clone();
         }
-        let mut out = self.clone();
+        // Pure-black dark mode runs on the M3 tokens before Mandara's colour
+        // sliders (which drop the token set), matching Noctalia's ordering.
+        let base = if pure_black && !only_contrast && self.m3_palette.is_some() {
+            self.noctalia_transformed(true, false).unwrap_or_else(|| self.clone())
+        } else {
+            self.clone()
+        };
+        let mut out = base.clone();
         let tweak = |c: Color, accent: bool| -> Color {
             let chroma = if accent { c.chroma() * adj.chroma_scale } else { c.chroma() };
             Color::oklcha(
@@ -243,11 +374,12 @@ impl MandaraPalette {
                             | "accent_gradient_start" | "accent_gradient_end" | "primary_container"
                             | "urgent_coral" | "success_emerald" | "warning_amber"
                     );
-                    out.$field = tweak(self.$field, accent);
+                    out.$field = tweak(base.$field, accent);
                 )*
             };
         }
         palette_tokens!(apply);
+        out.m3_palette = None;
         if let Some(opacity) = adj.glass_opacity {
             out.surface_glass_tint = out.surface_glass_tint.with_alpha(opacity);
         }
@@ -392,7 +524,7 @@ mod tests {
         let b = catalog::find("montaza-twilight").unwrap().palette(true);
         assert_eq!(a.lerp(&b, 0.0).primary.to_hex(), a.primary.to_hex());
         assert_eq!(a.lerp(&b, 1.0).primary.to_hex(), b.primary.to_hex());
-        assert_eq!(a.tokens().len(), 22);
+        assert_eq!(a.tokens().len(), 26);
         let mut c = a.clone();
         assert!(c.set_token("primary", b.primary));
         assert_eq!(c.token("primary"), Some(b.primary));
@@ -410,6 +542,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn m3_transforms_follow_noctalia_and_keep_the_token_set() {
+        let base = crate::material::palette_from_seed(Color::hex("#abc9f1"), crate::material::SchemeVariant::Fidelity, true);
+        let m3 = base.m3_palette.as_ref().expect("M3 palette");
+        let original: crate::noctalia::TokenMap = m3.tokens.iter().map(|(name, color)| (name.clone(), color.to_argb_u32())).collect();
+
+        let mut expected = original.clone();
+        crate::noctalia::apply_high_contrast(&mut expected, true);
+        let hc = base.adjusted(&PaletteAdjustments { high_contrast: true, ..Default::default() });
+        for field in ["surface", "on_surface", "on_surface_variant", "primary", "primary_container", "outline", "error"] {
+            assert_eq!(hc.m3(field).map(|c| c.to_argb_u32()), expected.get(field).copied(), "token {field}");
+        }
+        assert_eq!(hc.surface_base.to_argb_u32(), expected["surface"]);
+        assert_eq!(hc.on_surface.to_argb_u32(), expected["on_surface"]);
+        assert_eq!(hc.primary.to_argb_u32(), expected["primary"]);
+        assert!(hc.m3_palette.is_some(), "templates keep the transformed token set");
+        assert_eq!(hc.m3_palette.as_ref().unwrap().tokens.len(), original.len());
+
+        let mut expected = original.clone();
+        crate::noctalia::apply_pure_black_dark(&mut expected);
+        let black = base.with_pure_black_dark(true).adjusted(&PaletteAdjustments::default());
+        assert_eq!(black.surface_base.to_argb_u32(), expected["surface"]);
+        assert_eq!(black.surface_base.to_hex(), "#000000");
+        assert!(black.m3_palette.is_some());
+
+        // Pure black runs before high contrast, as in noctalia's resolve.
+        let mut expected = original.clone();
+        crate::noctalia::apply_pure_black_dark(&mut expected);
+        crate::noctalia::apply_high_contrast(&mut expected, true);
+        let both = base.with_pure_black_dark(true).adjusted(&PaletteAdjustments { high_contrast: true, ..Default::default() });
+        for field in ["surface", "on_surface", "primary_container", "outline"] {
+            assert_eq!(both.m3(field).map(|c| c.to_argb_u32()), expected.get(field).copied(), "token {field}");
+        }
+
+        // Pure black is a dark-mode transform; light M3 palettes ignore it.
+        let light = crate::material::palette_from_seed(Color::hex("#abc9f1"), crate::material::SchemeVariant::Fidelity, false);
+        assert_eq!(
+            light.with_pure_black_dark(true).adjusted(&PaletteAdjustments::default()).surface_base,
+            light.surface_base
+        );
+        // Studio colour sliders still take the Mandara field-level path.
+        let tuned = base.adjusted(&PaletteAdjustments { high_contrast: true, hue_shift: 20.0, ..Default::default() });
+        assert!(tuned.m3_palette.is_none());
+    }
+
+    #[test]
+    fn ansi_style_follows_terminal_colors() {
+        let base = crate::material::palette_from_seed(Color::hex("#abc9f1"), crate::material::SchemeVariant::Fidelity, true);
+        let standard = base.with_terminal_colors(TerminalColors::Standard);
+        assert_eq!(standard.terminal_colors, TerminalColors::Standard);
+        assert_eq!(crate::templates::ansi(&standard), crate::templates::standard_ansi(&base));
+        assert_ne!(crate::templates::ansi(&standard), crate::templates::ansi(&base));
+        let tuned = standard.adjusted(&PaletteAdjustments { hue_shift: 10.0, ..Default::default() });
+        assert_eq!(tuned.terminal_colors, TerminalColors::Standard);
+        assert_eq!(standard.lerp(&base, 0.25).terminal_colors, TerminalColors::Standard);
+        assert_eq!(standard.lerp(&base, 0.75).terminal_colors, TerminalColors::Palette);
     }
 
     #[test]

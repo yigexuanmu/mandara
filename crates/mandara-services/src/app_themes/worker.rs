@@ -25,6 +25,10 @@ pub struct Inputs {
     pub adjustments: PaletteAdjustments,
     pub integrations: IntegrationsConfig,
     pub font_family: String,
+    /// `style.radius_scale`, read by templates as `config.shell.corner_radius_scale`.
+    pub corner_radius_scale: f32,
+    /// `style.borders`, read by templates as `config.shell.popup_borders`.
+    pub popup_borders: bool,
     pub image: PathBuf,
     /// Only undo these templates (`source:app`, as `theme apps disable`
     /// takes them) if they are switched off ([`apply::retire_disabled`]),
@@ -63,8 +67,8 @@ impl Inputs {
     /// retires: the debounced export a `theme apps disable` triggers joins
     /// the disable's own.
     fn same_export(&self, other: &Self) -> bool {
-        let Self { palette, source, adjustments, integrations, font_family, image, undo_only, retire: _ } = self;
-        *palette == other.palette && *source == other.source && *adjustments == other.adjustments && *integrations == other.integrations && *font_family == other.font_family && *image == other.image && *undo_only == other.undo_only
+        let Self { palette, source, adjustments, integrations, font_family, corner_radius_scale, popup_borders, image, undo_only, retire: _ } = self;
+        *palette == other.palette && *source == other.source && *adjustments == other.adjustments && *integrations == other.integrations && *font_family == other.font_family && *corner_radius_scale == other.corner_radius_scale && *popup_borders == other.popup_borders && *image == other.image && *undo_only == other.undo_only
     }
 
     /// Whether running `self` does all `other` asks: the same export, and
@@ -647,6 +651,8 @@ fn export_with(
             .source
             .resolve(!inputs.palette.is_dark)?
             .palette
+            .with_terminal_colors(inputs.palette.terminal_colors)
+            .with_pure_black_dark(inputs.palette.pure_black_dark)
             .adjusted(&inputs.adjustments)
     } else {
         inputs.palette.clone()
@@ -655,6 +661,8 @@ fn export_with(
         palette: inputs.palette.clone(),
         other,
         font_family: inputs.font_family.clone(),
+        corner_radius_scale: inputs.corner_radius_scale,
+        popup_borders: inputs.popup_borders,
         image: inputs.image.clone(),
     };
     let mut report = apply::sync(custom, &theme, locations, cancel, superseded)?;
@@ -713,6 +721,8 @@ mod tests {
             adjustments: Default::default(),
             integrations: Default::default(),
             font_family: "Inter".into(),
+            corner_radius_scale: 1.0,
+            popup_borders: true,
             image: "wallpaper.webp".into(),
             undo_only: None,
             retire: Vec::new(),
@@ -1386,6 +1396,8 @@ mod tests {
             adjustments: Default::default(),
             integrations: Default::default(),
             font_family: "Inter".into(),
+            corner_radius_scale: 1.0,
+            popup_borders: true,
             image: "wallpaper.webp".into(),
             undo_only: None,
             retire: Vec::new(),
@@ -1395,6 +1407,12 @@ mod tests {
         assert_ne!(original, changed);
         changed = original.clone();
         changed.font_family.push_str(" New");
+        assert_ne!(original, changed);
+        changed = original.clone();
+        changed.corner_radius_scale = 0.8;
+        assert_ne!(original, changed);
+        changed = original.clone();
+        changed.popup_borders = false;
         assert_ne!(original, changed);
         changed = original.clone();
         changed.image = "another.webp".into();

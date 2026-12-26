@@ -1,8 +1,18 @@
 # Color science
 
-- **Material You** palettes (HCT/CAM16: Tonal Spot, Vibrant, Expressive,
-  Fidelity, Fruit Salad, Monochrome) from your wallpaper. Seeds are re-ranked
-  so vivid colors lead, never a grey sky.
+- **Material You, Noctalia-compatible** palettes (HCT/CAM16: Tonal Spot,
+  Vibrant, Expressive, Fidelity, Fruit Salad, Monochrome) from your wallpaper.
+  The wallpaper is resized to a 112×112 triangle-filtered buffer, quantized
+  with Wu + WSMeans in matugen order and ranked by a chroma/proportion score
+  (near-grey clusters below chroma 5 are dropped, so a grey sky never leads
+  over the image's colour). The seed then goes through Noctalia's Material 3
+  scheme and 49-role resolver (contrast guards, pair constraints, exact sRGB
+  gamut mapping), so generated tokens match Noctalia's output value for
+  value. **Terminal colours** (`[theme] terminal_colors = "palette"` by
+  default, or `"standard"`) derive the 16 ANSI colours either from the scheme
+  roles with distinctness and contrast separation, or from canonical ANSI
+  hues harmonized toward the primary; `terminal_foreground`, `background`,
+  cursor and selection tokens follow the scheme roles in both styles.
 - **Mandara presets** inspired by Alexandria: *Mandara Corniche*, *Montaza
   Twilight*, *Mandara Obsidian*, *Qaitbay Citadel*, *Pharos Night* and
   *Stanley Sunset*. Community favorites are included too: Catppuccin, Rosé
@@ -40,6 +50,13 @@
   `~/.cache/wal/colors.json` if you don't use pywal) and `userChrome.css`
   there can be `@import`ed from your profile's `chrome/userChrome.css`.
   See [App themes](app-themes.md) for the additional apps' activation steps.
-- **Accessibility & style**: high-contrast mode (WCAG AAA text on every
-  surface), corner roundness, shadows, panel edges, backdrop dim, text
-  weight and a global animation-speed multiplier.
+- **Accessibility & style**: high-contrast mode (Mandara presets push text
+  and surfaces apart until body text reaches WCAG AAA 7:1 on every surface;
+  untuned generated M3 palettes run Noctalia's token tone stretch instead —
+  outline and outline-variant forced to tone ≥ 80 in dark / ≤ 20 in light,
+  every other token moved 20 tones away from mid-grey; with colour sliders
+  active they fall back to the WCAG AAA pass), `pure_black_dark` on
+  generated dark themes (collapses the elevation ladder and terminal
+  background to pure black before high contrast, as Noctalia does), corner
+  roundness, shadows, panel edges, backdrop dim, text weight and a global
+  animation-speed multiplier.

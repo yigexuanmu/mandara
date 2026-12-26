@@ -218,7 +218,9 @@ fn build_screen(demo: bool, deadline: Option<Instant>, minimal: bool) -> LockScr
     let palette = if minimal {
         mandara_theme::engine::default_palette(dark)
     } else {
-        ThemeEngine::new(cfg.theme.source.clone(), dark, cfg.theme.adjustments).target().clone()
+        let mut engine = ThemeEngine::new(cfg.theme.source.clone(), dark, cfg.theme.adjustments);
+        engine.set_palette_options(cfg.theme.terminal_colors, cfg.theme.pure_black_dark, false, Instant::now());
+        engine.target().clone()
     };
     let user = current_user();
     let make: fn() -> Box<dyn Authenticator> = if demo {

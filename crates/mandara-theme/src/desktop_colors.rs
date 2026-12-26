@@ -21,7 +21,10 @@ use std::path::{Path, PathBuf};
 
 use crate::color::Color;
 use crate::palette::MandaraPalette;
-use crate::templates::ansi;
+use crate::templates::{
+    ansi, error, on_primary, on_surface, on_surface_variant, outline, primary, primary_container,
+    surface, surface_container, surface_container_low,
+};
 
 /// The file's name inside `$XDG_RUNTIME_DIR`.
 pub const FILE_NAME: &str = "desktop-colors.toml";
@@ -72,18 +75,21 @@ impl Roles {
     /// `accent_text` and `selection_text` may differ from the palette, and
     /// only as far as [`TEXT_CONTRAST`] needs.
     pub fn of(p: &MandaraPalette) -> Self {
+        let background = surface(p);
+        let accent = primary(p);
+        let selection = primary_container(p);
         Self {
-            background: p.surface_base,
-            chrome: p.surface_container,
-            sidebar: p.surface_container_low,
-            text: readable(p.on_surface, p.surface_base),
-            text_muted: p.on_surface_variant,
-            border: p.outline,
-            accent: p.primary,
-            accent_text: readable(p.on_primary, p.primary),
-            selection: p.primary_container,
-            selection_text: readable(p.on_surface, p.primary_container),
-            error: p.urgent_coral,
+            background,
+            chrome: surface_container(p),
+            sidebar: surface_container_low(p),
+            text: readable(on_surface(p), background),
+            text_muted: on_surface_variant(p),
+            border: outline(p),
+            accent,
+            accent_text: readable(on_primary(p), accent),
+            selection,
+            selection_text: readable(on_surface(p), selection),
+            error: error(p),
             warning: p.warning_amber,
             success: p.success_emerald,
             terminal: ansi(p),

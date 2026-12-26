@@ -144,6 +144,28 @@ back (and updates the apps still on). `mandara msg config get <pointer>` and
 `mandara msg config set <pointer> <value>` reach the same keys as JSON
 pointers (for example `/plugins/settings/resources/refresh_ms`).
 
+### Terminal colours and pure-black generated themes (`[theme]`)
+
+Two `[theme]` keys tune Noctalia-compatible output (preset OLED themes still
+use their own `oled` flag in the theme file):
+
+| Key | Default | Choices / effect |
+|---|---|---|
+| `theme.terminal_colors` | `palette` | `palette` derives the 16 ANSI terminal colours from the scheme roles using Noctalia's contrast and distinctness rules (`paletteAnsiColors`); `standard` uses canonical ANSI hues harmonized toward the primary accent (`standardAnsiColors`), so diff red/green and warnings yellow keep their meaning. Applies to every theme (presets and generated M3 alike), including the terminal templates, `desktop-colors.toml`'s `terminal` list and custom templates (`colors.terminal_normal_*` / `colors.terminal_bright_*`). |
+| `theme.pure_black_dark` | `false` | On dark wallpaper/seed generated Material 3 themes, collapses the background, surface ladder and terminal background to pure black (`applyPureBlackDark`), preserving foreground and accent colours; no effect in light mode or on built-in TOML presets. Runs before high contrast. |
+
+```toml
+[theme]
+terminal_colors = "standard"
+pure_black_dark = true
+```
+
+Set the same keys with `mandara msg config set /theme/terminal_colors
+standard` or `/theme/pure_black_dark true`; changing either re-exports app
+themes. High contrast (`theme.adjustments.high_contrast`) keeps its WCAG AAA
+behaviour on Mandara presets and on generated palettes with colour sliders
+active, and applies Noctalia's tone stretch on untuned generated M3 palettes.
+
 ### Desktop colors (`[theme] desktop_colors`)
 
 `desktop_colors = true` (the default) has the shell write its palette to

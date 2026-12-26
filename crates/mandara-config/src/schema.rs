@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use mandara_theme::{PaletteAdjustments, ThemeSource};
+use mandara_theme::{PaletteAdjustments, TerminalColors, ThemeSource};
 use serde::{Deserialize, Serialize};
 
 pub use crate::motion::MotionConfig;
@@ -1360,6 +1360,12 @@ pub struct ThemeConfig {
     /// that draw their own controls (the desktop-colors format, version 1).
     /// Only the shell writes it; switched off, the file is removed.
     pub desktop_colors: bool,
+    /// How the 16 ANSI terminal colours are derived: from the scheme roles
+    /// (`palette`, Noctalia's default) or from canonical ANSI hues harmonized
+    /// toward the accent (`standard`).
+    pub terminal_colors: TerminalColors,
+    /// Collapse dark-mode backgrounds of generated M3 themes to pure black.
+    pub pure_black_dark: bool,
 }
 
 impl Default for ThemeConfig {
@@ -1375,6 +1381,8 @@ impl Default for ThemeConfig {
             dark_at: "19:00".into(),
             sync_system: defaults::THEME_SYNC_SYSTEM,
             desktop_colors: defaults::THEME_DESKTOP_COLORS,
+            terminal_colors: TerminalColors::Palette,
+            pure_black_dark: false,
         }
     }
 }
@@ -2938,6 +2946,22 @@ mod bar_gap_click_tests {
 #[cfg(test)]
 mod desktop_colors_tests {
     use super::*;
+
+    #[test]
+    fn terminal_colors_and_pure_black_dark_default_off_old_configs_and_round_trip() {
+        let default = ShellConfig::default();
+        assert_eq!(default.theme.terminal_colors, mandara_theme::TerminalColors::Palette);
+        assert!(!default.theme.pure_black_dark);
+        let old: ShellConfig = toml::from_str("[theme]\nmode = \"dark\"\n").unwrap();
+        assert_eq!(old.theme.terminal_colors, mandara_theme::TerminalColors::Palette);
+        assert!(!old.theme.pure_black_dark);
+        let custom: ShellConfig = toml::from_str("[theme]\nterminal_colors = \"standard\"\npure_black_dark = true\n").unwrap();
+        assert_eq!(custom.theme.terminal_colors, mandara_theme::TerminalColors::Standard);
+        assert!(custom.theme.pure_black_dark);
+        let saved: ShellConfig = toml::from_str(&toml::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(saved.theme.terminal_colors, mandara_theme::TerminalColors::Standard);
+        assert!(saved.theme.pure_black_dark);
+    }
 
     /// #397: on by default, also for a config written before the switch
     /// existed, and an explicit `false` survives a save.

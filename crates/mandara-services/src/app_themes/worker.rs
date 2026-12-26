@@ -26,6 +26,10 @@ pub struct Inputs {
     pub adjustments: PaletteAdjustments,
     pub integrations: IntegrationsConfig,
     pub font_family: String,
+    /// `style.radius_scale`, read by templates as `config.shell.corner_radius_scale`.
+    pub corner_radius_scale: f32,
+    /// `style.borders`, read by templates as `config.shell.popup_borders`.
+    pub popup_borders: bool,
     pub image: PathBuf,
     /// Asked for by hand: templates with nothing changed run again too.
     pub refresh: bool,
@@ -67,8 +71,8 @@ impl Inputs {
     /// the disable's own. One that refreshes does a plain one's work, not
     /// the other way round.
     fn same_export(&self, other: &Self) -> bool {
-        let Self { palette, source, adjustments, integrations, font_family, image, refresh, undo_only, retire: _ } = self;
-        *palette == other.palette && *source == other.source && *adjustments == other.adjustments && *integrations == other.integrations && *font_family == other.font_family && *image == other.image && (*refresh || !other.refresh) && *undo_only == other.undo_only
+        let Self { palette, source, adjustments, integrations, font_family, corner_radius_scale, popup_borders, image, refresh, undo_only, retire: _ } = self;
+        *palette == other.palette && *source == other.source && *adjustments == other.adjustments && *integrations == other.integrations && *font_family == other.font_family && *corner_radius_scale == other.corner_radius_scale && *popup_borders == other.popup_borders && *image == other.image && (*refresh || !other.refresh) && *undo_only == other.undo_only
     }
 
     /// Whether running `self` does all `other` asks: the same export, and
@@ -530,6 +534,8 @@ pub fn take_back(locations: &Locations, hooks: bool) -> anyhow::Result<Report> {
         adjustments: Default::default(),
         integrations,
         font_family: String::new(),
+        corner_radius_scale: 1.0,
+        popup_borders: true,
         image: PathBuf::new(),
         refresh: false,
         undo_only: None,
@@ -696,6 +702,8 @@ fn export_with(
             .source
             .resolve(!inputs.palette.is_dark)?
             .palette
+            .with_terminal_colors(inputs.palette.terminal_colors)
+            .with_pure_black_dark(inputs.palette.pure_black_dark)
             .adjusted(&inputs.adjustments)
     } else {
         inputs.palette.clone()
@@ -704,6 +712,8 @@ fn export_with(
         palette: inputs.palette.clone(),
         other,
         font_family: inputs.font_family.clone(),
+        corner_radius_scale: inputs.corner_radius_scale,
+        popup_borders: inputs.popup_borders,
         image: inputs.image.clone(),
         refresh: inputs.refresh,
     };
@@ -786,6 +796,8 @@ mod tests {
             adjustments: Default::default(),
             integrations: Default::default(),
             font_family: "Inter".into(),
+            corner_radius_scale: 1.0,
+            popup_borders: true,
             image: "wallpaper.webp".into(),
             refresh: false,
             undo_only: None,
@@ -1512,6 +1524,8 @@ mod tests {
             adjustments: Default::default(),
             integrations: Default::default(),
             font_family: "Inter".into(),
+            corner_radius_scale: 1.0,
+            popup_borders: true,
             image: "wallpaper.webp".into(),
             refresh: false,
             undo_only: None,
@@ -1522,6 +1536,12 @@ mod tests {
         assert_ne!(original, changed);
         changed = original.clone();
         changed.font_family.push_str(" New");
+        assert_ne!(original, changed);
+        changed = original.clone();
+        changed.corner_radius_scale = 0.8;
+        assert_ne!(original, changed);
+        changed = original.clone();
+        changed.popup_borders = false;
         assert_ne!(original, changed);
         changed = original.clone();
         changed.image = "another.webp".into();

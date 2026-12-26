@@ -924,6 +924,10 @@ pub fn sync_theme_from_config(cx: &mut App) {
             engine.set_adjustments(adjustments, false, now);
             cx.notify();
         }
+        if engine.terminal_colors() != cfg.theme.terminal_colors || engine.pure_black_dark() != cfg.theme.pure_black_dark {
+            engine.set_palette_options(cfg.theme.terminal_colors, cfg.theme.pure_black_dark, false, now);
+            cx.notify();
+        }
     });
 
     let source = cfg.theme.source.clone();
@@ -982,7 +986,7 @@ pub fn init_state(config_store: ConfigStore, cx: &mut App) -> (Entity<ConfigStor
     cx.set_global(GlobalShell(shell.clone()));
     let adjustments = cfg.palette_adjustments();
     mandara_core::material::set_flat_colors(adjustments.flat_colors || adjustments.material);
-    let theme = mandara_core::init_theme(cfg.theme.source.clone(), cfg.theme.mode.is_dark(), adjustments, cx);
+    let theme = mandara_core::init_theme(cfg.theme.source.clone(), cfg.theme.mode.is_dark(), adjustments, cfg.theme.terminal_colors, cfg.theme.pure_black_dark, cx);
     theme.update(cx, |engine, _| engine.set_duration(theme_transition(&cfg)));
     crate::bar_buttons::init(&config, cx);
     (config, shell)

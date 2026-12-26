@@ -16,6 +16,6 @@ error = "#fb834e"
 warning = "#e9c43f"
 success = "#00cfa7"
 terminal = [
-    "#1a2d43", "#e2805e", "#44b782", "#aba232", "#44a8e7", "#bd84d6", "#00b6b4", "#9aa7ae",
-    "#56646d", "#ffa281", "#68d7a1", "#cac256", "#75c7ff", "#dda4f7", "#2bd8d5", "#e4f0f4",
+    "#12243a", "#fb834e", "#5fe0d4", "#e9c98b", "#86b6ff", "#60ddf4", "#bed5a1", "#9aa7ae",
+    "#56646d", "#ff9b71", "#00f7e8", "#ffd98e", "#a4c6ff", "#8cecff", "#c7e9a0", "#e4f0f4",
 ]

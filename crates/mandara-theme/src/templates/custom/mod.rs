@@ -269,10 +269,27 @@ impl CustomColor {
     }
 }
 
+fn shell_config(font_family: &str, corner_radius_scale: f32, popup_borders: bool) -> Value {
+    Value::from_object(BTreeMap::from([(
+        "shell",
+        Value::from_object(BTreeMap::from([
+            ("font_family", Value::from(font_family.to_owned())),
+            (
+                "corner_radius_scale",
+                Value::from((f64::from(corner_radius_scale) * 10_000.0).round() / 10_000.0),
+            ),
+            ("popup_borders", Value::from(popup_borders)),
+        ])),
+    )]))
+}
+
 /// A render has both modes available, even when the shell uses just one.
 pub struct Renderer {
     env: Environment<'static>,
     context: BTreeMap<String, Value>,
+    font_family: String,
+    corner_radius_scale: f32,
+    popup_borders: bool,
 }
 
 impl Renderer {
@@ -314,17 +331,17 @@ impl Renderer {
             "mode".into(),
             Value::from(if current.is_dark { "dark" } else { "light" }),
         );
-        context.insert(
-            "config".into(),
-            Value::from_object(BTreeMap::from([(
-                "shell",
-                Value::from_object(BTreeMap::from([("font_family", Value::from("sans-serif"))])),
-            )])),
-        );
+        context.insert("config".into(), shell_config("sans-serif", 1.0, true));
         for key in ["image", "config_dir", "config_file", "closest_color"] {
             context.insert(key.into(), Value::from(""));
         }
-        Ok(Self { env, context })
+        Ok(Self {
+            env,
+            context,
+            font_family: "sans-serif".into(),
+            corner_radius_scale: 1.0,
+            popup_borders: true,
+        })
     }
 
     pub fn set(&mut self, name: &str, value: impl Into<Value>) {
@@ -332,12 +349,21 @@ impl Renderer {
     }
 
     pub fn set_font_family(&mut self, family: &str) {
-        self.set(
-            "config",
-            Value::from_object(BTreeMap::from([(
-                "shell",
-                Value::from_object(BTreeMap::from([("font_family", Value::from(family))])),
-            )])),
+        self.font_family = family.to_owned();
+        self.context.insert(
+            "config".into(),
+            shell_config(&self.font_family, self.corner_radius_scale, self.popup_borders),
+        );
+    }
+
+    /// Shell corner roundness and popup borders, read by templates that
+    /// match the shell's own geometry (defaults: noctalia's 1.0 and on).
+    pub fn set_shell_style(&mut self, corner_radius_scale: f32, popup_borders: bool) {
+        self.corner_radius_scale = corner_radius_scale;
+        self.popup_borders = popup_borders;
+        self.context.insert(
+            "config".into(),
+            shell_config(&self.font_family, self.corner_radius_scale, self.popup_borders),
         );
     }
 
@@ -390,6 +416,53 @@ mod tests {
             &BTreeMap::new(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn community_templates_read_noctalia_m3_tokens_and_palettes() {
+        use crate::material::{SchemeVariant, palette_from_seed};
+        let dark = palette_from_seed(Color::hex("#abc9f1"), SchemeVariant::Fidelity, true);
+        let light = palette_from_seed(Color::hex("#abc9f1"), SchemeVariant::Fidelity, false);
+        let r = Renderer::new(&dark, &light, &BTreeMap::new()).unwrap();
+        // Noctalia's oracle values for seed #abc9f1, m3-content dark.
+        assert_eq!(
+            r.render("{{ colors.primary.default.hex }} {{ colors.surface_container_highest.default.hex }} {{ colors.terminal_normal_red.default.hex }} {{ colors.hover.default.hex }} {{ colors.source_color.default.hex }}").unwrap(),
+            "#d2e4ff #343537 #ffb4ab #e2b9e7 #abc9f1"
+        );
+        // palettes.* comes from the same noctalia scheme as colors.*: raw
+        // palette tone 80 is #abc9f1, which is primary_fixed_dim in both
+        // looks (primary itself is contrast-adjusted by the role resolver).
+        assert_eq!(r.render("{{ palettes.primary.80.hex }}").unwrap(), "#abc9f1");
+        assert_eq!(r.render("{{ colors.primary_fixed_dim.default.hex }}").unwrap(), "#abc9f1");
+        let light_r = Renderer::new(&light, &dark, &BTreeMap::new()).unwrap();
+        assert_eq!(light_r.render("{{ palettes.primary.80.hex }}").unwrap(), "#abc9f1");
+        assert_eq!(
+            r.render("{{ colors.surface_container_highest.dark.hex }} {{ colors.surface_container_highest.light.hex }}").unwrap(),
+            format!("{} {}", r.render("{{ colors.surface_container_highest.default.hex }}").unwrap(), light_r.render("{{ colors.surface_container_highest.default.hex }}").unwrap())
+        );
+    }
+
+    #[test]
+    fn custom_templates_read_standard_terminal_colors() {
+        use crate::material::{SchemeVariant, palette_from_seed};
+        use crate::palette::TerminalColors;
+        let base = palette_from_seed(Color::hex("#abc9f1"), SchemeVariant::Fidelity, true);
+        let standard = base.with_terminal_colors(TerminalColors::Standard);
+        let palette = crate::templates::ansi(&standard);
+        let r = Renderer::new(&standard, &base, &BTreeMap::new()).unwrap();
+        let out = r.render("{{ colors.terminal_normal_red.default.hex }} {{ colors.terminal_bright_red.default.hex }} {{ colors.terminal_normal_black.default.hex }}").unwrap();
+        assert_eq!(out, format!("{} {} #43474e", palette[1].to_hex(), palette[9].to_hex()));
+        assert_ne!(palette[1].to_hex(), crate::templates::ansi(&base)[1].to_hex());
+    }
+
+    #[test]
+    fn shell_config_defaults_and_overrides_reach_templates() {
+        let mut r = renderer();
+        let out = r.render("{{ config.shell.corner_radius_scale }} {{ config.shell.popup_borders }} {% if config.shell.popup_borders %}on{% endif %}").unwrap();
+        assert!(out.starts_with("1") && out.ends_with(" true on"), "{out}");
+        r.set_shell_style(0.8, false);
+        let out = r.render("{{ config.shell.corner_radius_scale }} {{ config.shell.popup_borders }}").unwrap();
+        assert_eq!(out, "0.8 false");
     }
 
     #[test]

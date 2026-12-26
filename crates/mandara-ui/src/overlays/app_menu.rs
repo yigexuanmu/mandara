@@ -816,7 +816,7 @@ mod tests {
     fn pinning_keeps_the_launcher_open(cx: &mut TestAppContext) {
         let (window, launcher) = listed("menu-pins", cx);
         cx.update(|cx| {
-            mandara_core::theme::init_theme(mandara_theme::ThemeSource::default(), true, Default::default(), cx);
+            mandara_core::theme::init_theme(mandara_theme::ThemeSource::default(), true, Default::default(), Default::default(), false, cx);
             let shell = cx.new(|_| crate::state::ShellState::default());
             cx.set_global(crate::state::GlobalShell(shell));
         });

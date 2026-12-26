@@ -335,40 +335,56 @@ fn rgb(c: Color) -> Rgb {
 fn color(c: Rgb) -> Color {
     Color::from_rgba8(c.red, c.green, c.blue, u8::MAX)
 }
+/// Noctalia token ARGB (`0xAARRGGBB`) to a template colour.
+fn argb(v: u32) -> Color {
+    Color::from_rgba8(
+        ((v >> 16) & 0xff) as u8,
+        ((v >> 8) & 0xff) as u8,
+        (v & 0xff) as u8,
+        ((v >> 24) & 0xff) as u8,
+    )
+}
 fn dynamic(p: &MandaraPalette) -> DynamicScheme {
     DynamicScheme::by_variant(rgb(p.primary), &Variant::TonalSpot, p.is_dark, None)
 }
 
 fn tokens(p: &MandaraPalette) -> BTreeMap<String, Color> {
-    let mut tokens: BTreeMap<_, _> = Scheme::from(dynamic(p))
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), color(v)))
-        .collect();
+    let has_m3 = p.m3_palette.is_some();
+    let mut tokens: BTreeMap<String, Color> = match &p.m3_palette {
+        Some(m3) => m3.tokens.clone(),
+        None => Scheme::from(dynamic(p))
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), color(v)))
+            .collect(),
+    };
     for (name, c) in p.tokens() {
         tokens.insert(name.into(), c);
     }
-    tokens.insert("source_color".into(), p.primary);
-    for (name, c) in [
-        ("surface", p.surface_base),
-        ("background", p.surface_base),
-        ("on_background", p.on_surface),
-        ("hover", p.tertiary),
-        (
-            "on_hover",
-            p.tertiary
-                .best_on(Color::hex("#ffffff"), Color::hex("#000000")),
-        ),
-        ("error", p.urgent_coral),
-    ] {
-        tokens.insert(name.into(), c);
+    if !has_m3 {
+        tokens.insert("source_color".into(), p.primary);
+        for (name, c) in [
+            ("surface", p.surface_base),
+            ("background", p.surface_base),
+            ("on_background", p.on_surface),
+            ("hover", p.tertiary),
+            (
+                "on_hover",
+                p.tertiary
+                    .best_on(Color::hex("#ffffff"), Color::hex("#000000")),
+            ),
+            ("error", p.error),
+        ] {
+            tokens.insert(name.into(), c);
+        }
     }
+    // Noctalia terminal token defaults: cursor/selection follow the surface roles.
     for (name, c) in [
         ("foreground", p.on_surface),
         ("background", p.surface_base),
-        ("cursor", p.primary),
-        ("cursor_text", p.on_primary),
-        ("selection_fg", p.on_surface),
-        ("selection_bg", p.primary_container),
+        ("cursor", p.on_surface),
+        ("cursor_text", p.surface_base),
+        ("selection_fg", p.on_surface_variant),
+        ("selection_bg", p.surface_variant),
     ] {
         tokens.insert(format!("terminal_{name}"), c);
     }
@@ -391,9 +407,25 @@ fn modes(dark: Color, light: Color, is_dark: bool) -> Value {
     ]))
 }
 
+#[derive(Copy, Clone, Debug)]
+enum PaletteSource {
+    /// Mandara's previous M3 scheme, used by semantic presets.
+    Material(TonalPalette),
+    /// Noctalia's exact scheme palettes, matching `colors.*` for M3 palettes.
+    Noctalia(crate::noctalia::hct::TonalPalette),
+}
+impl PaletteSource {
+    fn tone(self, tone: i32) -> Color {
+        match self {
+            Self::Material(palette) => color(palette.tone(tone)),
+            Self::Noctalia(palette) => argb(palette.tone(f64::from(tone))),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Tones {
-    palette: TonalPalette,
+    palette: PaletteSource,
     is_dark: bool,
 }
 impl Object for Tones {
@@ -407,7 +439,7 @@ impl Object for Tones {
             .parse::<i32>()
             .ok()
             .filter(|n| (0..=100).contains(n))?;
-        Some(Ink::value(color(self.palette.tone(tone))))
+        Some(Ink::value(self.palette.tone(tone)))
     }
     fn get_value_by_str(self: &Arc<Self>, key: &str) -> Option<Value> {
         self.get_value(&Value::from(key))
@@ -416,7 +448,7 @@ impl Object for Tones {
         let palette = self.palette;
         let dark = self.is_dark;
         Enumerator::Iter(Box::new(TONES.into_iter().map(move |n| {
-            let c = color(palette.tone(n));
+            let c = palette.tone(n);
             modes(c, c, dark)
         })))
     }
@@ -466,19 +498,36 @@ pub(super) fn context(
             })
             .collect::<BTreeMap<_, _>>(),
     );
-    let scheme = dynamic(if is_dark { dark } else { light });
+    let current = if is_dark { dark } else { light };
+    let palettes: [(&str, PaletteSource); 6] = match &current.m3_palette {
+        Some(m3) => {
+            let set = &m3.palettes;
+            [
+                ("primary", PaletteSource::Noctalia(set.primary)),
+                ("secondary", PaletteSource::Noctalia(set.secondary)),
+                ("tertiary", PaletteSource::Noctalia(set.tertiary)),
+                ("error", PaletteSource::Noctalia(set.error)),
+                ("neutral", PaletteSource::Noctalia(set.neutral)),
+                ("neutral_variant", PaletteSource::Noctalia(set.neutral_variant)),
+            ]
+        }
+        None => {
+            let scheme = dynamic(current);
+            [
+                ("primary", PaletteSource::Material(scheme.primary_palette)),
+                ("secondary", PaletteSource::Material(scheme.secondary_palette)),
+                ("tertiary", PaletteSource::Material(scheme.tertiary_palette)),
+                ("error", PaletteSource::Material(scheme.error_palette)),
+                ("neutral", PaletteSource::Material(scheme.neutral_palette)),
+                ("neutral_variant", PaletteSource::Material(scheme.neutral_variant_palette)),
+            ]
+        }
+    };
     let palettes = Value::from_object(
-        [
-            ("primary", scheme.primary_palette),
-            ("secondary", scheme.secondary_palette),
-            ("tertiary", scheme.tertiary_palette),
-            ("error", scheme.error_palette),
-            ("neutral", scheme.neutral_palette),
-            ("neutral_variant", scheme.neutral_variant_palette),
-        ]
-        .into_iter()
-        .map(|(name, palette)| (name, Value::from_object(Tones { palette, is_dark })))
-        .collect::<BTreeMap<_, _>>(),
+        palettes
+            .into_iter()
+            .map(|(name, palette)| (name, Value::from_object(Tones { palette, is_dark })))
+            .collect::<BTreeMap<_, _>>(),
     );
     Ok((values, palettes))
 }

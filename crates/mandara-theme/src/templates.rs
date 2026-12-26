@@ -67,39 +67,238 @@ pub struct AppTargets {
     pub kde: bool,
 }
 
-/// The 16 ANSI colors for terminals, harmonized toward the accent and
-/// tuned for the palette's lightness.
-pub fn ansi(p: &MandaraPalette) -> [Color; 16] {
-    // OKLCH hues of red, green, yellow, blue, magenta, cyan.
-    const HUES: [f32; 6] = [25.0, 145.0, 90.0, 255.0, 330.0, 200.0];
-    let (l, lb, c) = if p.is_dark { (0.70, 0.80, 0.13) } else { (0.52, 0.44, 0.14) };
-    let tone = |h: f32, light: f32| {
-        Color::oklch(light, c, h).harmonize_toward(p.primary).gamut_mapped()
+fn argb(c: Color) -> u32 {
+    let [r, g, b, _] = c.to_rgba8();
+    0xff00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+/// The ANSI role tokens noctalia's `paletteAnsiColors` reads.
+fn ansi_tokens(p: &MandaraPalette) -> crate::noctalia::TokenMap {
+    let mut tokens = crate::noctalia::TokenMap::new();
+    for (key, color) in [
+        ("primary", primary(p)),
+        ("secondary", secondary(p)),
+        ("tertiary", tertiary(p)),
+        ("error", error(p)),
+        ("primary_fixed_dim", p.m3_or("primary_fixed_dim", p.primary_fixed_dim)),
+        ("secondary_fixed_dim", p.m3_or("secondary_fixed_dim", p.secondary_fixed_dim)),
+        ("surface", surface(p)),
+        ("background", background(p)),
+        ("surface_variant", surface_variant(p)),
+        ("on_surface", on_surface(p)),
+        ("on_surface_variant", on_surface_variant(p)),
+        ("outline", outline(p)),
+    ] {
+        tokens.insert(key.to_owned(), argb(color));
+    }
+    tokens
+}
+
+fn noctalia_ansi(p: &MandaraPalette, standard: bool) -> [Color; 16] {
+    let tokens = ansi_tokens(p);
+    let fg = argb(on_surface(p));
+    let bg = argb(surface(p));
+    let colors = if standard {
+        crate::noctalia::standard_ansi_colors(&tokens, fg, bg)
+    } else {
+        crate::noctalia::palette_ansi_colors(&tokens, fg, bg)
     };
+    let to_color = |argb: u32| Color::from_rgba8(((argb >> 16) & 0xff) as u8, ((argb >> 8) & 0xff) as u8, (argb & 0xff) as u8, 255);
     let mut out = [Color::hex("#000000"); 16];
-    out[0] = p.surface_container_high;
-    out[7] = p.on_surface_variant;
-    out[8] = p.outline;
-    out[15] = p.on_surface;
-    for (i, h) in HUES.iter().enumerate() {
-        out[i + 1] = tone(*h, l);
-        out[i + 9] = tone(*h, lb);
+    out[0] = surface_variant(p);
+    out[7] = on_surface_variant(p);
+    out[8] = outline(p);
+    out[15] = on_surface(p);
+    let pairs = [
+        colors.red,
+        colors.green,
+        colors.yellow,
+        colors.blue,
+        colors.magenta,
+        colors.cyan,
+    ];
+    for (i, pair) in pairs.iter().enumerate() {
+        out[i + 1] = to_color(pair.normal);
+        out[i + 9] = to_color(pair.bright);
     }
     out
 }
 
+/// The 16 ANSI colors for terminals. Follows the palette's
+/// [`TerminalColors`](crate::palette::TerminalColors) choice: noctalia's
+/// `terminal_colors = "palette"` default (scheme roles separated by its
+/// distinctness and contrast rules) or `"standard"` (canonical ANSI hues
+/// harmonized toward primary).
+pub fn ansi(p: &MandaraPalette) -> [Color; 16] {
+    noctalia_ansi(p, p.terminal_colors == crate::palette::TerminalColors::Standard)
+}
+
+/// Noctalia's `terminal_colors = "standard"` style: canonical ANSI hues
+/// harmonized toward primary, regardless of the palette's terminal choice.
+pub fn standard_ansi(p: &MandaraPalette) -> [Color; 16] {
+    noctalia_ansi(p, true)
+}
+
+/// Noctalia's `synthesizeTerminalPaletteTokens` appearance roles. Presets and
+/// Studio-adjusted palettes have no M3 token set and fall back to Mandara's
+/// previous role choices.
+pub(super) fn terminal_fg(p: &MandaraPalette) -> Color {
+    p.m3_or("terminal_foreground", p.on_surface)
+}
+
+pub(super) fn terminal_bg(p: &MandaraPalette) -> Color {
+    p.m3_or("terminal_background", p.surface_base)
+}
+
+pub(super) fn terminal_cursor(p: &MandaraPalette) -> Color {
+    p.m3_or("terminal_cursor", p.on_surface)
+}
+
+pub(super) fn terminal_cursor_text(p: &MandaraPalette) -> Color {
+    p.m3_or("terminal_cursor_text", p.surface_base)
+}
+
+pub(super) fn terminal_selection_fg(p: &MandaraPalette) -> Color {
+    p.m3_or("terminal_selection_fg", p.on_surface_variant)
+}
+
+pub(super) fn terminal_selection_bg(p: &MandaraPalette) -> Color {
+    p.m3_or(
+        "terminal_selection_bg",
+        p.primary.with_alpha(0.35).over(p.surface_base),
+    )
+}
+
+/// Noctalia M3 role accessors used by every app template: each reads the
+/// matching Material 3 token when the palette carries one and falls back to
+/// Mandara's own role for built-in TOML presets and Studio-adjusted palettes.
+pub(super) fn primary(p: &MandaraPalette) -> Color {
+    p.m3_or("primary", p.primary)
+}
+
+pub(super) fn on_primary(p: &MandaraPalette) -> Color {
+    p.m3_or("on_primary", p.on_primary)
+}
+
+pub(super) fn primary_container(p: &MandaraPalette) -> Color {
+    p.m3_or("primary_container", p.primary_container)
+}
+
+pub(super) fn on_primary_container(p: &MandaraPalette) -> Color {
+    p.m3_or("on_primary_container", p.on_primary)
+}
+
+pub(super) fn secondary(p: &MandaraPalette) -> Color {
+    p.m3_or("secondary", p.secondary)
+}
+
+pub(super) fn on_secondary(p: &MandaraPalette) -> Color {
+    p.m3_or(
+        "on_secondary",
+        p.secondary.best_on(Color::hex("#ffffff"), Color::hex("#000000")),
+    )
+}
+
+pub(super) fn secondary_container(p: &MandaraPalette) -> Color {
+    p.m3_or("secondary_container", p.surface_container_high)
+}
+
+pub(super) fn tertiary(p: &MandaraPalette) -> Color {
+    p.m3_or("tertiary", p.tertiary)
+}
+
+pub(super) fn tertiary_container(p: &MandaraPalette) -> Color {
+    p.m3_or("tertiary_container", p.surface_container_high)
+}
+
+pub(super) fn error(p: &MandaraPalette) -> Color {
+    p.m3_or("error", p.error)
+}
+
+pub(super) fn on_error(p: &MandaraPalette) -> Color {
+    p.m3_or("on_error", p.surface_base)
+}
+
+pub(super) fn error_container(p: &MandaraPalette) -> Color {
+    p.m3_or("error_container", p.error)
+}
+
+pub(super) fn surface(p: &MandaraPalette) -> Color {
+    p.m3_or("surface", p.surface_base)
+}
+
+pub(super) fn surface_dim(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_dim", p.surface_dim)
+}
+
+pub(super) fn surface_container_lowest(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_container_lowest", p.surface_dim)
+}
+
+pub(super) fn surface_container_low(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_container_low", p.surface_container_low)
+}
+
+pub(super) fn surface_container(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_container", p.surface_container)
+}
+
+pub(super) fn surface_container_high(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_container_high", p.surface_container_high)
+}
+
+pub(super) fn surface_container_highest(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_container_highest", p.surface_container_high)
+}
+
+pub(super) fn surface_variant(p: &MandaraPalette) -> Color {
+    p.m3_or("surface_variant", p.surface_variant)
+}
+
+pub(super) fn on_surface(p: &MandaraPalette) -> Color {
+    p.m3_or("on_surface", p.on_surface)
+}
+
+pub(super) fn on_surface_variant(p: &MandaraPalette) -> Color {
+    p.m3_or("on_surface_variant", p.on_surface_variant)
+}
+
+pub(super) fn background(p: &MandaraPalette) -> Color {
+    p.m3_or("background", p.surface_base)
+}
+
+pub(super) fn on_background(p: &MandaraPalette) -> Color {
+    p.m3_or("on_background", p.on_surface)
+}
+
+pub(super) fn outline(p: &MandaraPalette) -> Color {
+    p.m3_or("outline", p.outline)
+}
+
+pub(super) fn outline_variant(p: &MandaraPalette) -> Color {
+    p.m3_or("outline_variant", p.outline.with_alpha(0.5))
+}
+
+pub(super) fn inverse_surface(p: &MandaraPalette) -> Color {
+    p.m3_or("inverse_surface", p.on_surface)
+}
+
+pub(super) fn shadow(p: &MandaraPalette) -> Color {
+    p.m3_or("shadow", Color::hex("#000000"))
+}
+
 pub fn ghostty(p: &MandaraPalette) -> String {
     let mut s = format!(
-        "# Generated by Mandara Shell from \"{}\" — regenerated on every theme change.\n\
+        "# Generated by Mandara Shell from \"{}\".\n\
          background = {}\nforeground = {}\ncursor-color = {}\ncursor-text = {}\n\
          selection-background = {}\nselection-foreground = {}\n",
         p.template_name(),
-        p.surface_base.to_hex_rgb_bare(),
-        p.on_surface.to_hex_rgb_bare(),
-        p.primary.to_hex_rgb_bare(),
-        p.on_primary.to_hex_rgb_bare(),
-        p.primary_container.to_hex_rgb_bare(),
-        p.on_surface.to_hex_rgb_bare(),
+        terminal_bg(p).to_hex_rgb_bare(),
+        terminal_fg(p).to_hex_rgb_bare(),
+        terminal_cursor(p).to_hex_rgb_bare(),
+        terminal_cursor_text(p).to_hex_rgb_bare(),
+        terminal_selection_bg(p).to_hex_rgb_bare(),
+        terminal_selection_fg(p).to_hex_rgb_bare(),
     );
     for (i, c) in ansi(p).iter().enumerate() {
         s.push_str(&format!("palette = {i}=#{}\n", c.to_hex_rgb_bare()));
@@ -107,40 +306,57 @@ pub fn ghostty(p: &MandaraPalette) -> String {
     s
 }
 
-/// libadwaita / GTK named colors (GTK 4 and GTK 3).
+/// libadwaita / GTK named colors (GTK 4 and GTK 3). Role mapping matches
+/// noctalia's `gtk4.css` (headerbar/dialog/window = surface, popover/card/
+/// overview/sidebar = surface_container, destructive/error = error).
 pub fn gtk(p: &MandaraPalette) -> String {
     let pairs = [
-        ("accent_color", p.primary),
-        ("accent_bg_color", p.primary),
-        ("accent_fg_color", p.on_primary),
-        ("window_bg_color", p.surface_base),
-        ("window_fg_color", p.on_surface),
-        ("view_bg_color", p.surface_dim),
-        ("view_fg_color", p.on_surface),
-        ("headerbar_bg_color", p.surface_container),
-        ("headerbar_fg_color", p.on_surface),
-        ("headerbar_backdrop_color", p.surface_base),
-        ("sidebar_bg_color", p.surface_container_low),
-        ("sidebar_fg_color", p.on_surface),
-        ("card_bg_color", p.surface_container),
-        ("card_fg_color", p.on_surface),
-        ("popover_bg_color", p.surface_container_high),
-        ("popover_fg_color", p.on_surface),
-        ("dialog_bg_color", p.surface_container),
-        ("dialog_fg_color", p.on_surface),
-        ("borders", p.outline.with_alpha(0.35)),
-        ("destructive_color", p.urgent_coral),
-        ("destructive_bg_color", p.urgent_coral),
+        ("accent_color", primary(p)),
+        ("accent_bg_color", primary(p)),
+        ("accent_fg_color", on_primary(p)),
+        ("destructive_bg_color", error(p)),
+        ("destructive_fg_color", on_error(p)),
+        ("destructive_color", error(p)),
+        ("error_bg_color", error(p)),
+        ("error_fg_color", on_error(p)),
+        ("error_color", error(p)),
+        ("window_bg_color", surface(p)),
+        ("window_fg_color", on_surface(p)),
+        ("view_bg_color", surface(p)),
+        ("view_fg_color", on_surface(p)),
+        ("headerbar_bg_color", surface(p)),
+        ("headerbar_fg_color", on_surface(p)),
+        ("headerbar_backdrop_color", surface(p)),
+        ("popover_bg_color", surface_container(p)),
+        ("popover_fg_color", on_surface(p)),
+        ("card_bg_color", surface_container(p)),
+        ("card_fg_color", on_surface(p)),
+        ("dialog_bg_color", surface(p)),
+        ("dialog_fg_color", on_surface(p)),
+        ("overview_bg_color", surface_container(p)),
+        ("overview_fg_color", on_surface(p)),
+        ("sidebar_bg_color", surface_container(p)),
+        ("sidebar_fg_color", on_surface(p)),
+        ("sidebar_backdrop_color", surface(p)),
+        ("sidebar_border_color", surface(p)),
+        ("secondary_sidebar_bg_color", surface(p)),
+        ("secondary_sidebar_fg_color", on_surface(p)),
+        ("theme_selected_bg_color", primary(p)),
+        ("theme_selected_fg_color", on_primary(p)),
+        ("theme_unfocused_fg_color", on_surface(p)),
+        ("theme_unfocused_text_color", on_surface(p)),
+        ("theme_unfocused_bg_color", surface(p)),
+        ("theme_unfocused_base_color", surface(p)),
+        ("theme_unfocused_selected_bg_color", primary(p)),
+        ("theme_unfocused_selected_fg_color", on_primary(p)),
+        ("borders", outline(p).with_alpha(0.35)),
         ("success_color", p.success_emerald),
         ("warning_color", p.warning_amber),
-        ("error_color", p.urgent_coral),
         // GTK 3 / Adwaita legacy names.
-        ("theme_bg_color", p.surface_base),
-        ("theme_fg_color", p.on_surface),
-        ("theme_base_color", p.surface_dim),
-        ("theme_text_color", p.on_surface),
-        ("theme_selected_bg_color", p.primary),
-        ("theme_selected_fg_color", p.on_primary),
+        ("theme_bg_color", surface(p)),
+        ("theme_fg_color", on_surface(p)),
+        ("theme_base_color", surface(p)),
+        ("theme_text_color", on_surface(p)),
     ];
     let mut s = format!("/* Generated by Mandara Shell from \"{}\". */\n", p.template_name());
     for (name, c) in pairs {
@@ -158,66 +374,47 @@ fn gtk_color(c: Color) -> String {
     }
 }
 
-/// A qt6ct / qt5ct color scheme (21 roles per group).
+/// A qt6ct / qt5ct color scheme (22 roles per group) using noctalia's
+/// `qtct.conf` role mapping: windowText=on_background, button/dialog/
+/// alternateBase/toolTipBase=surface_container_high, base=background,
+/// window=surface_container, highlight=primary_container.
 pub fn qt(p: &MandaraPalette) -> String {
     let h = |c: Color| format!("#ff{}", c.to_hex_rgb_bare());
-    // WindowText / Text must stay AA-readable on Window / Base: qt6ct is what
-    // Dolphin and other Qt apps read outside a full Plasma session.
-    const QT_TEXT_CONTRAST: f32 = 4.5;
-    let text = crate::catalog::ensure_contrast(p.on_surface, p.surface_base, QT_TEXT_CONTRAST);
-    let text_on_base = crate::catalog::ensure_contrast(p.on_surface, p.surface_dim, QT_TEXT_CONTRAST);
-    let on_button = crate::catalog::ensure_contrast(p.on_surface, p.surface_container_high, QT_TEXT_CONTRAST);
-    let muted = crate::catalog::ensure_contrast(p.on_surface_variant, p.surface_base, QT_TEXT_CONTRAST);
-    // PlaceholderText / disabled body sit on Base (`surface_dim`), not Window.
-    let muted_on_base = crate::catalog::ensure_contrast(p.on_surface_variant, p.surface_dim, QT_TEXT_CONTRAST);
-    let muted_on_button = crate::catalog::ensure_contrast(p.on_surface_variant, p.surface_container_high, QT_TEXT_CONTRAST);
-    let on_highlight = crate::catalog::ensure_contrast(p.on_primary, p.primary, QT_TEXT_CONTRAST);
-    // WindowText, Button, Light, Midlight, Dark, Mid, Text, BrightText,
-    // ButtonText, Base, Window, Shadow, Highlight, HighlightedText, Link,
-    // LinkVisited, AlternateBase, NoRole, ToolTipBase, ToolTipText,
-    // PlaceholderText.
-    let roles = |window_text: Color, body_text: Color, button_text: Color, tooltip_text: Color, placeholder: Color| {
-        [
-            window_text,
-            p.surface_container_high,
-            p.surface_container_high.lighten(0.08),
-            p.surface_container,
-            p.surface_dim,
-            p.surface_container_low,
-            body_text,
-            text,
-            button_text,
-            p.surface_dim,
-            p.surface_base,
-            Color::hex("#000000"),
-            p.primary,
-            on_highlight,
-            p.primary,
-            p.tertiary,
-            p.surface_container_low,
-            p.surface_base,
-            p.surface_container_high,
-            tooltip_text,
-            placeholder,
-        ]
-        .into_iter()
-        .map(h)
-        .collect::<Vec<_>>()
-        .join(", ")
-    };
+    let roles = [
+        on_background(p),
+        surface_container_high(p),
+        outline(p),
+        outline_variant(p),
+        surface_container_lowest(p),
+        surface_container_low(p),
+        on_background(p),
+        on_surface(p),
+        on_surface(p),
+        background(p),
+        surface_container(p),
+        shadow(p),
+        primary_container(p),
+        on_primary_container(p),
+        primary(p),
+        primary(p),
+        surface_container(p),
+        surface(p),
+        surface_container(p),
+        on_background(p),
+        on_surface_variant(p),
+        primary(p),
+    ];
+    let list = roles.into_iter().map(h).collect::<Vec<_>>().join(", ");
     format!(
-        "# Generated by Mandara Shell from \"{}\".\n[ColorScheme]\nactive_colors={}\ninactive_colors={}\ndisabled_colors={}\n",
-        p.template_name(),
-        roles(text, text_on_base, on_button, on_button, muted_on_base),
-        roles(text, text_on_base, on_button, on_button, muted_on_base),
-        roles(muted, muted_on_base, muted_on_button, muted_on_button, muted_on_base),
+        "# Generated by Mandara Shell from \"{}\".\n[ColorScheme]\nactive_colors={list}\ninactive_colors={list}\ndisabled_colors={list}\n",
+        p.template_name()
     )
 }
 
 /// A Zed theme family with one theme.
 pub fn zed(p: &MandaraPalette) -> String {
     let a = ansi(p);
-    let h = |c: Color| c.to_hex();
+    let h = |c: Color| format!("#{}", c.to_hex_rgb_bare());
     let syntax = |c: Color| format!("{{ \"color\": \"{}\" }}", h(c));
     format!(
         r#"{{
@@ -228,18 +425,18 @@ pub fn zed(p: &MandaraPalette) -> String {
     "name": "Mandara",
     "appearance": "{appearance}",
     "style": {{
-      "background": "{bg}", "surface.background": "{surface}", "elevated_surface.background": "{elevated}",
-      "panel.background": "{surface}", "editor.background": "{editor}", "editor.gutter.background": "{editor}",
+      "background": "{bg}", "surface.background": "{round_surface}", "elevated_surface.background": "{elevated}",
+      "panel.background": "{panel}", "editor.background": "{editor}", "editor.gutter.background": "{editor}",
       "editor.active_line.background": "{active_line}", "editor.line_number": "{muted}", "editor.active_line_number": "{fg}",
-      "tab_bar.background": "{surface}", "tab.active_background": "{editor}", "tab.inactive_background": "{surface}",
-      "title_bar.background": "{surface}", "status_bar.background": "{surface}", "toolbar.background": "{editor}",
+      "tab_bar.background": "{panel}", "tab.active_background": "{editor}", "tab.inactive_background": "{panel}",
+      "title_bar.background": "{panel}", "status_bar.background": "{panel}", "toolbar.background": "{editor}",
       "text": "{fg}", "text.muted": "{muted}", "text.accent": "{accent}", "icon": "{fg}", "icon.accent": "{accent}",
-      "border": "{border}", "border.variant": "{border}", "border.focused": "{accent}",
+      "border": "{border}", "border.variant": "{border_variant}", "border.focused": "{accent}",
       "element.background": "{elevated}", "element.hover": "{active_line}", "element.selected": "{selection}",
       "ghost_element.hover": "{active_line}", "ghost_element.selected": "{selection}",
-      "players": [{{ "cursor": "{accent}", "selection": "{selection}", "background": "{accent}" }}],
+      "players": [{{ "cursor": "{cursor}", "selection": "{player_selection}", "background": "{player_bg}" }}],
       "error": "{error}", "warning": "{warning}", "success": "{success}", "info": "{accent}",
-      "terminal.background": "{editor}", "terminal.foreground": "{fg}",
+      "terminal.background": "{term_bg}", "terminal.foreground": "{term_fg}",
       "terminal.ansi.black": "{a0}", "terminal.ansi.red": "{a1}", "terminal.ansi.green": "{a2}", "terminal.ansi.yellow": "{a3}",
       "terminal.ansi.blue": "{a4}", "terminal.ansi.magenta": "{a5}", "terminal.ansi.cyan": "{a6}", "terminal.ansi.white": "{a7}",
       "syntax": {{
@@ -251,19 +448,26 @@ pub fn zed(p: &MandaraPalette) -> String {
 }}
 "#,
         appearance = if p.is_dark { "dark" } else { "light" },
-        bg = h(p.surface_dim),
-        surface = h(p.surface_container_low),
-        elevated = h(p.surface_container_high),
-        editor = h(p.surface_base),
-        active_line = h(p.surface_container),
-        muted = h(p.on_surface_variant),
-        fg = h(p.on_surface),
-        accent = h(p.primary),
-        border = h(p.outline.with_alpha(0.4)),
-        selection = h(p.primary.with_alpha(0.25)),
-        error = h(p.urgent_coral),
+        bg = h(surface_dim(p)),
+        round_surface = h(surface_container_low(p)),
+        elevated = h(surface_container_high(p)),
+        panel = h(surface_container_low(p)),
+        editor = h(surface(p)),
+        active_line = h(surface_container(p)),
+        muted = h(on_surface_variant(p)),
+        fg = h(on_surface(p)),
+        accent = h(primary(p)),
+        border = h(outline(p)),
+        border_variant = h(outline_variant(p)),
+        selection = h(primary_container(p)),
+        cursor = h(terminal_cursor(p)),
+        player_selection = h(terminal_selection_bg(p)),
+        player_bg = h(terminal_bg(p)),
+        error = h(error(p)),
         warning = h(p.warning_amber),
         success = h(p.success_emerald),
+        term_bg = h(terminal_bg(p)),
+        term_fg = h(terminal_fg(p)),
         a0 = h(a[0]),
         a1 = h(a[1]),
         a2 = h(a[2]),
@@ -272,14 +476,14 @@ pub fn zed(p: &MandaraPalette) -> String {
         a5 = h(a[5]),
         a6 = h(a[6]),
         a7 = h(a[7]),
-        kw = syntax(p.primary),
+        kw = syntax(primary(p)),
         func = syntax(a[4]),
         string = syntax(a[2]),
         num = syntax(a[3]),
-        comment = syntax(p.on_surface_variant.with_alpha(0.75)),
-        ty = syntax(p.tertiary),
-        var = syntax(p.on_surface),
-        prop = syntax(p.secondary),
+        comment = syntax(on_surface_variant(p).with_alpha(0.75)),
+        ty = syntax(tertiary(p)),
+        var = syntax(on_surface(p)),
+        prop = syntax(secondary(p)),
     )
 }
 
@@ -288,65 +492,70 @@ pub fn fuzzel(p: &MandaraPalette) -> String {
     format!(
         "# Generated by Mandara Shell from \"{}\".\n[colors]\nbackground={}\ntext={}\nprompt={}\nplaceholder={}\ninput={}\nmatch={}\nselection={}\nselection-text={}\nselection-match={}\nborder={}\n",
         p.template_name(),
-        h(p.surface_container, 0xf2),
-        h(p.on_surface, 0xff),
-        h(p.on_surface_variant, 0xff),
-        h(p.on_surface_variant, 0xaa),
-        h(p.on_surface, 0xff),
-        h(p.primary, 0xff),
-        h(p.primary_container, 0xff),
-        h(p.on_surface, 0xff),
-        h(p.primary, 0xff),
-        h(p.primary, 0xff),
+        h(surface_container(p), 0xf2),
+        h(on_surface(p), 0xff),
+        h(on_surface_variant(p), 0xff),
+        h(on_surface_variant(p), 0xaa),
+        h(on_surface(p), 0xff),
+        h(primary(p), 0xff),
+        h(primary_container(p), 0xff),
+        h(on_primary_container(p), 0xff),
+        h(primary(p), 0xff),
+        h(primary(p), 0xff),
     )
 }
 
 pub fn btop(p: &MandaraPalette) -> String {
     let h = |c: Color| c.to_hex();
-    let a = ansi(p);
     let lines = [
-        ("main_bg", h(p.surface_base)),
-        ("main_fg", h(p.on_surface)),
-        ("title", h(p.on_surface)),
-        ("hi_fg", h(p.primary)),
-        ("selected_bg", h(p.primary_container)),
-        ("selected_fg", h(p.on_surface)),
-        ("inactive_fg", h(p.outline)),
-        ("graph_text", h(p.on_surface_variant)),
-        ("meter_bg", h(p.surface_container_high)),
-        ("proc_misc", h(p.tertiary)),
-        ("cpu_box", h(p.outline)),
-        ("mem_box", h(p.outline)),
-        ("net_box", h(p.outline)),
-        ("proc_box", h(p.outline)),
-        ("div_line", h(p.outline.with_alpha(0.5))),
-        ("temp_start", h(a[2])),
-        ("temp_mid", h(a[3])),
-        ("temp_end", h(a[1])),
-        ("cpu_start", h(p.primary)),
-        ("cpu_mid", h(p.secondary)),
-        ("cpu_end", h(p.tertiary)),
-        ("free_start", h(a[2])),
-        ("free_mid", h(a[2])),
-        ("free_end", h(a[10])),
-        ("cached_start", h(a[4])),
-        ("cached_mid", h(a[4])),
-        ("cached_end", h(a[12])),
-        ("available_start", h(a[3])),
-        ("available_mid", h(a[3])),
-        ("available_end", h(a[11])),
-        ("used_start", h(a[1])),
-        ("used_mid", h(a[1])),
-        ("used_end", h(a[9])),
-        ("download_start", h(p.primary)),
-        ("download_mid", h(p.secondary)),
-        ("download_end", h(p.tertiary)),
-        ("upload_start", h(p.tertiary)),
-        ("upload_mid", h(p.secondary)),
-        ("upload_end", h(p.primary)),
-        ("process_start", h(p.primary)),
-        ("process_mid", h(p.secondary)),
-        ("process_end", h(p.tertiary)),
+        ("main_bg", h(surface(p))),
+        ("main_fg", h(on_surface(p))),
+        ("title", h(primary(p))),
+        ("hi_fg", h(tertiary(p))),
+        ("selected_bg", h(surface_container_highest(p))),
+        ("selected_fg", h(on_surface(p))),
+        ("inactive_fg", h(on_surface_variant(p))),
+        ("graph_text", h(on_surface_variant(p))),
+        ("meter_bg", h(surface_container_high(p))),
+        ("proc_misc", h(secondary(p))),
+        ("cpu_box", h(outline(p))),
+        ("mem_box", h(outline(p))),
+        ("net_box", h(outline(p))),
+        ("proc_box", h(outline(p))),
+        ("div_line", h(outline_variant(p))),
+        ("temp_start", h(primary(p))),
+        ("temp_mid", h(secondary(p))),
+        ("temp_end", h(tertiary(p))),
+        ("cpu_start", h(primary(p))),
+        ("cpu_mid", h(secondary(p))),
+        ("cpu_end", h(tertiary(p))),
+        ("free_start", h(primary(p))),
+        ("free_mid", h(secondary(p))),
+        ("free_end", h(tertiary(p))),
+        ("cached_start", h(primary(p))),
+        ("cached_mid", h(secondary(p))),
+        ("cached_end", h(tertiary(p))),
+        ("available_start", h(primary(p))),
+        ("available_mid", h(secondary(p))),
+        ("available_end", h(tertiary(p))),
+        ("used_start", h(primary(p))),
+        ("used_mid", h(secondary(p))),
+        ("used_end", h(tertiary(p))),
+        ("download_start", h(primary(p))),
+        ("download_mid", h(secondary(p))),
+        ("download_end", h(tertiary(p))),
+        ("upload_start", h(primary(p))),
+        ("upload_mid", h(secondary(p))),
+        ("upload_end", h(tertiary(p))),
+        ("process_start", h(primary(p))),
+        ("process_mid", h(secondary(p))),
+        ("process_end", h(tertiary(p))),
+        ("followed_bg", h(primary_container(p))),
+        ("followed_fg", h(on_primary_container(p))),
+        ("proc_follow_bg", h(primary_container(p))),
+        ("proc_pause_bg", h(error_container(p))),
+        ("proc_banner_bg", h(secondary_container(p))),
+        ("proc_banner_fg", h(on_surface(p))),
     ];
     let mut s = format!("# Generated by Mandara Shell from \"{}\".\n", p.template_name());
     for (k, v) in lines {
@@ -364,27 +573,26 @@ const KV_STATES: &[&str] = &["normal", "focused", "pressed", "toggled", "disable
 
 /// `(interior, frame)` colors of a Kvantum element in a state.
 fn kv_colors(p: &MandaraPalette, element: &str, state: &str) -> (Color, Color) {
-    let rim = p.outline.with_alpha(0.35);
+    let rim = outline(p).with_alpha(0.35);
     match (element, state) {
-        (_, "disabled") => (p.surface_container_low, p.outline.with_alpha(0.15)),
-        ("progress", _) => (p.primary, p.primary),
-        ("groove", _) => (p.surface_container_high, p.surface_container_high),
-        ("menu", _) => (p.surface_container_high, rim),
-        ("tooltip", _) => (p.surface_container_high, rim),
-        ("itemview" | "menuitem", "normal") => (p.surface_base.with_alpha(0.0), p.surface_base.with_alpha(0.0)),
+        (_, "disabled") => (surface_container_low(p), outline(p).with_alpha(0.15)),
+        ("progress", _) => (primary(p), primary(p)),
+        ("groove", _) => (surface_container_high(p), surface_container_high(p)),
+        ("menu", _) | ("tooltip", _) => (surface_container_high(p), rim),
+        ("itemview" | "menuitem", "normal") => (surface(p).with_alpha(0.0), surface(p).with_alpha(0.0)),
         ("itemview" | "menuitem", "focused") => {
-            (p.on_surface.with_alpha(0.08), p.on_surface.with_alpha(0.0))
+            (on_surface(p).with_alpha(0.08), on_surface(p).with_alpha(0.0))
         }
-        ("itemview" | "menuitem", _) => (p.primary_container, p.primary_container),
-        ("lineedit", "focused") => (p.surface_dim, p.primary),
-        ("lineedit", _) => (p.surface_dim, rim),
-        ("tab", "normal") => (p.surface_container, p.surface_container),
-        ("tab", "focused") => (p.surface_container_high, p.surface_container_high),
-        ("tab", _) => (p.surface_base, p.primary.with_alpha(0.6)),
-        (_, "normal") => (p.surface_container_high, rim),
-        (_, "focused") => (p.surface_container_high.lighten(0.04), p.primary.with_alpha(0.7)),
-        (_, "pressed") => (p.primary_container, p.primary.with_alpha(0.6)),
-        _ => (p.primary_container, p.primary),
+        ("itemview" | "menuitem", _) => (primary_container(p), primary_container(p)),
+        ("lineedit", "focused") => (surface_dim(p), primary(p)),
+        ("lineedit", _) => (surface_dim(p), rim),
+        ("tab", "normal") => (surface_container(p), surface_container(p)),
+        ("tab", "focused") => (surface_container_high(p), surface_container_high(p)),
+        ("tab", _) => (surface(p), primary(p).with_alpha(0.6)),
+        (_, "normal") => (surface_container_high(p), rim),
+        (_, "focused") => (surface_container_high(p).lighten(0.04), primary(p).with_alpha(0.7)),
+        (_, "pressed") => (primary_container(p), primary(p).with_alpha(0.6)),
+        _ => (primary_container(p), primary(p)),
     }
 }
 
@@ -463,26 +671,26 @@ pub fn kvantum_config(p: &MandaraPalette) -> String {
          link.visited.color={visited}\nprogress.indicator.text.color={on_primary}\n\n",
         name = p.template_name(),
         dark = p.is_dark,
-        window = h(p.surface_base),
-        base = h(p.surface_dim),
-        alt = h(p.surface_container_low),
-        button = h(p.surface_container_high),
-        light = h(p.surface_container_high.lighten(0.08)),
-        midlight = h(p.surface_container),
-        dark_c = h(p.surface_dim),
-        mid = h(p.surface_container_low),
-        hl = h(p.primary),
-        hl_in = ha(p.primary.with_alpha(0.55)),
-        fg = h(p.on_surface),
-        disabled = ha(p.on_surface_variant.with_alpha(0.55)),
-        on_hl = h(p.on_primary),
-        link = h(p.primary),
-        visited = h(p.tertiary),
-        on_primary = h(p.on_primary),
+        window = h(surface(p)),
+        base = h(surface_container_lowest(p)),
+        alt = h(surface_container_low(p)),
+        button = h(surface_container_high(p)),
+        light = h(surface_container_highest(p)),
+        midlight = h(surface_container(p)),
+        dark_c = h(surface_dim(p)),
+        mid = h(surface_container_low(p)),
+        hl = h(primary(p)),
+        hl_in = ha(primary(p).with_alpha(0.55)),
+        fg = h(on_surface(p)),
+        disabled = ha(on_surface_variant(p).with_alpha(0.55)),
+        on_hl = h(on_primary(p)),
+        link = h(primary(p)),
+        visited = h(tertiary(p)),
+        on_primary = h(on_primary(p)),
     );
     // (section, element, frame width, text normal / focus / press / toggle)
-    let fg = h(p.on_surface);
-    let on_hl = h(p.on_surface.mix(p.primary, 0.15));
+    let fg = h(on_surface(p));
+    let on_hl = h(on_surface(p).mix(primary(p), 0.15));
     let sections: &[(&str, &str, u32, [&str; 4])] = &[
         ("PanelButtonCommand", "button", 1, [&fg, &fg, &on_hl, &on_hl]),
         ("PanelButtonTool", "button", 1, [&fg, &fg, &on_hl, &on_hl]),
@@ -956,6 +1164,58 @@ mod tests {
     }
 
     #[test]
+    fn terminal_templates_follow_noctalia_palette_tokens() {
+        let p = crate::material::palette_from_seed(Color::hex("#abc9f1"), crate::material::SchemeVariant::Fidelity, true);
+        let k = kitty(&p);
+        for line in [
+            "color0 #43474e",
+            "color1 #ffb4ab",
+            "color15 #e3e2e5",
+            "background #121316",
+            "foreground #e3e2e5",
+            "cursor #e3e2e5",
+            "cursor_text_color #121316",
+            "selection_background #43474e",
+            "selection_foreground #c3c6cf",
+            "inactive_border_color #43474e",
+            "inactive_tab_background #43474e",
+            "cursor_trail_color #c3c6cf",
+        ] {
+            assert!(k.contains(line), "kitty misses {line:?}");
+        }
+        let g = ghostty(&p);
+        assert!(g.contains("background = 121316") && g.contains("cursor-text = 121316"));
+        assert!(g.contains("palette = 0=#43474e") && g.contains("palette = 15=#e3e2e5"));
+        let a: toml::Table = toml::from_str(&alacritty(&p)).unwrap();
+        assert_eq!(a["colors"]["vi_mode_cursor"]["cursor"].as_str(), Some("#d2e4ff"));
+        assert_eq!(a["colors"]["search"]["matches"]["background"].as_str(), Some("#fcd7ff"));
+        assert_eq!(a["colors"]["dim"]["red"].as_str(), Some("#ffb4ab"));
+        let b = btop(&p);
+        assert!(b.contains("theme[selected_bg]=\"#343537\""));
+        assert!(b.contains("theme[title]=\"#d2e4ff\""));
+        assert!(b.contains("theme[proc_misc]=\"#bcc7d9\""));
+        assert!(a["colors"]["footer_bar"]["background"].as_str() == Some("#e3e2e5"));
+        let t = tmux(&p);
+        assert!(t.contains("fg=#e3e2e5,bg=#1e2022"));
+        assert!(t.contains("pane-active-border-style 'fg=#d2e4ff'"));
+    }
+
+    #[test]
+    fn palette_ansi_matches_noctalia_oracle() {
+        let p = crate::material::palette_from_seed(Color::hex("#abc9f1"), crate::material::SchemeVariant::Fidelity, true);
+        let expected = [
+            "#43474e", "#ffb4ab", "#d2e4ff", "#bcc7d9", "#fcd7ff", "#abc9f1", "#cdc2d9", "#c3c6cf",
+            "#8d9198", "#ffcbc5", "#eff4ff", "#c7d8f2", "#ffeffc", "#e1d0ff", "#edceea", "#e3e2e5",
+        ];
+        let got: Vec<String> = ansi(&p).iter().map(|c| c.to_hex()).collect();
+        assert_eq!(got, expected);
+        let standard = standard_ansi(&p);
+        assert_eq!(standard[1].to_hex(), "#e8949d");
+        assert_eq!(standard[9].to_hex(), "#ffbac0");
+        assert_eq!(standard[6].to_hex(), "#66b7c5");
+    }
+
+    #[test]
     fn ansi_is_distinct_and_readable() {
         let p = palette();
         let a = ansi(&p);
@@ -972,7 +1232,7 @@ mod tests {
         assert!(gtk(&p).contains("@define-color accent_bg_color"));
         assert!(gtk(&p).contains("@define-color borders rgba("), "GTK 3 cannot parse #rrggbbaa");
         assert_eq!(qt(&p).lines().filter(|l| l.ends_with("_colors=")).count(), 0);
-        assert_eq!(qt(&p).split("active_colors=").nth(1).unwrap().lines().next().unwrap().split(", ").count(), 21);
+        assert_eq!(qt(&p).split("active_colors=").nth(1).unwrap().lines().next().unwrap().split(", ").count(), 22);
         assert!(serde_json::from_str::<serde_json::Value>(&zed(&p)).is_ok(), "zed theme is valid JSON");
         assert!(fuzzel(&p).contains("selection="));
         assert!(btop(&p).contains("theme[main_bg]"));
@@ -1084,7 +1344,10 @@ mod tests {
             for dark in [true, false] {
                 let p = theme.palette(dark);
                 for (app, body) in every_format(&p) {
-                    assert!(mentions(&body, p.primary), "{app} ({id}, dark={dark}) lacks the primary {}", p.primary.to_hex());
+                    // Ghostty and pywal follow noctalia's terminal templates and
+                    // carry terminal foreground/ANSI tokens rather than primary.
+                    let accent = if matches!(app, "ghostty" | "firefox colors") { terminal_fg(&p) } else { p.primary };
+                    assert!(mentions(&body, accent), "{app} ({id}, dark={dark}) lacks the palette accent {}", accent.to_hex());
                     let surfaces = [p.surface_base, p.surface_dim, p.surface_container_low, p.surface_container];
                     assert!(surfaces.iter().any(|s| mentions(&body, *s)), "{app} ({id}, dark={dark}) lacks a surface color");
                 }

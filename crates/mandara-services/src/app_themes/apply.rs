@@ -21,6 +21,8 @@ pub struct Theme {
     pub palette: MandaraPalette,
     pub other: MandaraPalette,
     pub font_family: String,
+    pub corner_radius_scale: f32,
+    pub popup_borders: bool,
     pub image: PathBuf,
     /// Run every template again, also those with nothing changed: asked for
     /// by hand, when an app or what a setup command wrote may be gone.
@@ -86,6 +88,7 @@ fn renderer(
     );
     render.set("image", theme.image.to_string_lossy().as_ref());
     render.set_font_family(&theme.font_family);
+    render.set_shell_style(theme.corner_radius_scale, theme.popup_borders);
     Ok(render)
 }
 
@@ -984,6 +987,8 @@ pub(super) mod tests {
             palette: mandara_theme::engine::default_palette(true),
             other: mandara_theme::engine::default_palette(false),
             font_family: "Test font".into(),
+            corner_radius_scale: 1.15,
+            popup_borders: true,
             image: "/images/a 'b' $(false).png".into(),
             refresh: false,
         }

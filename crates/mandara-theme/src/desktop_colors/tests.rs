@@ -92,7 +92,7 @@ fn the_mapping_is_exact() {
             ("sidebar", p.surface_container_low),
             ("text_muted", p.on_surface_variant),
             ("border", p.outline),
-            ("error", p.urgent_coral),
+            ("error", p.error),
             ("warning", p.warning_amber),
             ("success", p.success_emerald),
             ("selection", p.primary_container),
@@ -123,7 +123,7 @@ fn every_role_maps_to_its_palette_token_by_name() {
     p.primary = Color::hex("#a0c8ff");
     p.on_primary = Color::hex("#002040");
     p.primary_container = Color::hex("#304060");
-    p.urgent_coral = Color::hex("#ff6060");
+    p.error = Color::hex("#ff6060");
     p.warning_amber = Color::hex("#ffc040");
     p.success_emerald = Color::hex("#40d080");
     let file = parse(&render(&p));

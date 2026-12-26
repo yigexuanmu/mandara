@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use gpui::{App, AppContext as _, Entity, Global, Window};
-use mandara_theme::{MandaraPalette, PaletteAdjustments, ThemeEngine, ThemeSource};
+use mandara_theme::{MandaraPalette, PaletteAdjustments, TerminalColors, ThemeEngine, ThemeSource};
 mod layers;
 use layers::ThemeLayers;
 
@@ -26,15 +26,19 @@ pub fn init_theme(
     source: ThemeSource,
     dark: bool,
     adjustments: PaletteAdjustments,
+    terminal_colors: TerminalColors,
+    pure_black_dark: bool,
     cx: &mut App,
 ) -> Entity<ThemeEngine> {
     let wallpaper = matches!(source, ThemeSource::Wallpaper { .. });
     let entity = cx.new(|_| {
-        if wallpaper {
+        let mut engine = if wallpaper {
             ThemeEngine::provisional(source.clone(), dark, adjustments)
         } else {
             ThemeEngine::new(source.clone(), dark, adjustments)
-        }
+        };
+        engine.set_palette_options(terminal_colors, pure_black_dark, false, Instant::now());
+        engine
     });
     cx.set_global(GlobalTheme {
         layers: ThemeLayers {

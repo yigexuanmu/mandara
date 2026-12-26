@@ -337,6 +337,8 @@ mod tests {
             palette: mandara_theme::engine::default_palette(true),
             other: mandara_theme::engine::default_palette(false),
             font_family: "Inter".into(),
+            corner_radius_scale: 1.0,
+            popup_borders: true,
             image: PathBuf::new(),
             refresh: false,
         };

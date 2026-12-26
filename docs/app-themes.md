@@ -278,9 +278,14 @@ beside the imported document. `output_path` also accepts an array. Paths support
 `dark` and `light` files, and `requires_path` skips clients not installed yet.
 
 The renderer exposes `colors.<role>.default`, `.dark` and `.light`, Material
-colour roles, Mandara's semantic and terminal colours, tonal `palettes`, `mode`,
-`image`, `config_dir`, `config_file` and `config.shell.font_family`. Formats
-include `hex`, `hex_stripped`, `rgb`, `rgb_csv`, `rgba`, `hsl` and `hsla`.
+colour roles (the same Noctalia M3 tokens the built-in themes use, including
+`terminal_*` roles), Mandara's semantic and terminal colours, tonal `palettes`,
+`mode`, `image`, `config_dir`, `config_file`, `config.shell.font_family`,
+`config.shell.corner_radius_scale` (from `style.radius_scale`) and
+`config.shell.popup_borders` (from `style.borders`). `terminal_normal_*`
+and `terminal_bright_*` follow `[theme] terminal_colors` (`palette` roles or
+`standard` ANSI hues; see [Configuration](configuration.md#terminal-colours-and-pure-black-generated-themes-theme)).
+Formats include `hex`, `hex_stripped`, `rgb`, `rgb_csv`, `rgba`, `hsl` and `hsla`.
 Filters support channel changes, alpha, hue rotation, contrast and colour
 blending. Conditions and loops use `<* ... *>` blocks.
 Loops expose `loop.index` starting at zero, plus `loop.first` and `loop.last`.

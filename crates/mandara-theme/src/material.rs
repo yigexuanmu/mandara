@@ -4,17 +4,14 @@
 use std::path::Path;
 
 use material_colors::color::Rgb;
-use material_colors::dynamic_color::dynamic_scheme::DynamicScheme;
-use material_colors::dynamic_color::variant::Variant;
 use material_colors::hct::Hct;
-use material_colors::quantize::{Quantizer, QuantizerCelebi};
 use material_colors::scheme::Scheme;
-use material_colors::score::Score;
 use serde::{Deserialize, Serialize};
 
 pub use mandara_media::picture::{open_image, open_shared};
 
 use crate::color::Color;
+use crate::noctalia;
 use crate::palette::{MandaraPalette, accent_gradient_end_for, glow_for};
 
 /// Material 3 dynamic scheme flavours exposed in the Studio.
@@ -63,19 +60,6 @@ impl SchemeVariant {
         }
     }
 
-    fn to_material(self) -> Variant {
-        match self {
-            SchemeVariant::TonalSpot => Variant::TonalSpot,
-            SchemeVariant::Vibrant => Variant::Vibrant,
-            SchemeVariant::Expressive => Variant::Expressive,
-            SchemeVariant::Fidelity => Variant::Fidelity,
-            SchemeVariant::FruitSalad => Variant::FruitSalad,
-            SchemeVariant::Monochrome => Variant::Monochrome,
-            SchemeVariant::Neutral => Variant::Neutral,
-            SchemeVariant::Content => Variant::Content,
-            SchemeVariant::Rainbow => Variant::Rainbow,
-        }
-    }
 }
 
 /// A dominant color cluster extracted from an image.
@@ -105,25 +89,19 @@ pub enum ExtractError {
     Empty,
 }
 
-/// Longest edge (px) images are downsampled to before quantization. Keeps
-/// extraction well under 20 ms even for 8K wallpapers.
-const SAMPLE_EDGE: u32 = 128;
-/// Celebi (Wu + WSMeans) cluster budget, as used by Android's wallpaper picker.
-const QUANTIZE_CLUSTERS: usize = 128;
-
-fn to_rgb(c: Color) -> Rgb {
-    let [r, g, b, _] = c.to_rgba8();
-    Rgb::new(r, g, b)
-}
+/// Noctalia (and matugen) quantize a 112x112 triangle-resized buffer.
+pub const SAMPLE_EDGE: u32 = 112;
 
 fn from_rgb(rgb: Rgb) -> Color {
     Color::from_rgba8(rgb.red, rgb.green, rgb.blue, 255)
 }
 
 /// Extracts up to `count` seed colors ranked by Material's chroma/proportion
-/// score from already-decoded pixels.
+/// score from already-decoded pixels. Runs noctalia's exact 112x112 triangle
+/// resize + Wu / WSMeans / Score pipeline.
 pub fn extract_seeds_from_image(img: &image::DynamicImage, count: usize) -> Result<Vec<SeedColor>, ExtractError> {
-    seeds_from_thumbnail(&img.thumbnail(SAMPLE_EDGE, SAMPLE_EDGE).into_rgba8(), count)
+    let resized = img.resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle).to_rgba8();
+    seeds_from_112(&resized, count)
 }
 
 /// Samples per side of [`mean_luma`]'s grid.
@@ -149,64 +127,166 @@ pub fn mean_luma(img: &image::DynamicImage, share: f32) -> f32 {
     sum / (LUMA_GRID * LUMA_GRID) as f32
 }
 
-/// Quantizes an already downscaled image.
-fn seeds_from_thumbnail(thumb: &image::RgbaImage, count: usize) -> Result<Vec<SeedColor>, ExtractError> {
-    let pixels: Vec<Rgb> = thumb
-        .pixels()
-        .filter(|p| p.0[3] == 255)
-        .map(|p| Rgb::new(p.0[0], p.0[1], p.0[2]))
-        .collect();
-    if pixels.is_empty() {
+/// Quantizes the 112x112 buffer exactly like noctalia's `generateMaterial`:
+/// Wu seeds -> WSMeans (matugen order) -> chroma filter -> matugen Score.
+fn seeds_from_112(thumb: &image::RgbaImage, count: usize) -> Result<Vec<SeedColor>, ExtractError> {
+    if thumb.pixels().all(|p| p.0[3] == 0) {
         return Err(ExtractError::Empty);
     }
+    let pixels: Vec<[u8; 3]> = thumb.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
+    let mut rgb112 = Vec::with_capacity(pixels.len() * 3);
+    for p in &pixels {
+        rgb112.extend_from_slice(p);
+    }
+    let ranked = noctalia::ranked_seeds(&rgb112);
+    if ranked.is_empty() {
+        return Err(ExtractError::Empty);
+    }
+    let rgb_of = |argb: u32| [((argb >> 16) & 0xff) as i32, ((argb >> 8) & 0xff) as i32, (argb & 0xff) as i32];
+    let seeds_rgb: Vec<[i32; 3]> = ranked.iter().map(|&c| rgb_of(c)).collect();
+    let mut counts = vec![0u32; seeds_rgb.len()];
+    for p in &pixels {
+        let mut best = 0usize;
+        let mut best_d = i64::MAX;
+        for (i, s) in seeds_rgb.iter().enumerate() {
+            let dr = i64::from(p[0] as i32 - s[0]);
+            let dg = i64::from(p[1] as i32 - s[1]);
+            let db = i64::from(p[2] as i32 - s[2]);
+            let d = dr * dr + dg * dg + db * db;
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        counts[best] += 1;
+    }
     let total = pixels.len() as f32;
-    let result = QuantizerCelebi::quantize(&pixels, QUANTIZE_CLUSTERS);
-    let ranked = Score::score(&result.color_to_count, Some(count.max(1)), None, Some(true));
-
     let mut seeds: Vec<SeedColor> = ranked
-        .into_iter()
-        .map(|rgb| {
+        .iter()
+        .zip(counts.iter())
+        .map(|(&argb, &count)| {
+            let rgb = Rgb::new(((argb >> 16) & 0xff) as u8, ((argb >> 8) & 0xff) as u8, (argb & 0xff) as u8);
             let hct = Hct::new(rgb);
-            // Score may return a fallback color that isn't a quantized cluster.
-            let population = result.color_to_count.get(&rgb).copied().unwrap_or(0);
             SeedColor {
                 color: from_rgb(rgb),
-                proportion: population as f32 / total,
+                proportion: count as f32 / total,
                 hue: hct.get_hue() as f32,
                 chroma: hct.get_chroma() as f32,
                 tone: hct.get_tone() as f32,
             }
         })
         .collect();
-    // Material's score weighs area heavily, so a large muted sky can outrank
-    // the image's character colour. Lead with colourful seeds when there
-    // are any (stable, so Material's order holds within each group).
-    seeds.sort_by_key(|s| s.chroma < VIVID_CHROMA);
-    seeds.truncate(count);
+    seeds.truncate(count.max(1));
     Ok(seeds)
 }
 
-/// CAM16 chroma from which a seed counts as colourful enough to lead.
-const VIVID_CHROMA: f32 = 18.0;
-
-/// Reads `path` and extracts its seed colors from a small copy, averaged
-/// as the picture is read (all of it is never held). Video
-/// wallpapers (`.webm`, `.mkv`, `.ivf`) use a representative frame.
+/// Decodes `path` and extracts its seed colors using noctalia's pipeline.
+/// Video wallpapers (`.webm`, `.mkv`, `.ivf`) use a representative frame.
 pub fn extract_seeds(path: &Path, count: usize) -> Result<Vec<SeedColor>, ExtractError> {
     let thumb = if mandara_media::is_video(path) {
         let frame = mandara_media::representative_frame(path).map_err(|reason| ExtractError::Video { path: path.display().to_string(), reason })?;
-        image::DynamicImage::ImageRgba8(frame).thumbnail(SAMPLE_EDGE, SAMPLE_EDGE).into_rgba8()
+        image::DynamicImage::ImageRgba8(frame).resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle).to_rgba8()
     } else {
-        mandara_media::picture::thumbnail(path, SAMPLE_EDGE).map_err(|source| ExtractError::Decode { path: path.display().to_string(), source })?.into_rgba8()
+        let img = open_shared(path).map_err(|source| ExtractError::Decode { path: path.display().to_string(), source })?;
+        img.resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle).to_rgba8()
     };
-    seeds_from_thumbnail(&thumb, count)
+    seeds_from_112(&thumb, count)
 }
 
-/// Builds a Material 3 scheme from a seed and maps it onto Mandara tokens.
+fn to_argb(c: Color) -> u32 {
+    let [r, g, b, _] = c.to_rgba8();
+    0xff00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+fn from_argb(argb: u32) -> Color {
+    Color::from_rgba8(((argb >> 16) & 0xff) as u8, ((argb >> 8) & 0xff) as u8, (argb & 0xff) as u8, 255)
+}
+
+fn noctalia_scheme(variant: SchemeVariant) -> noctalia::Scheme {
+    match variant {
+        SchemeVariant::TonalSpot => noctalia::Scheme::TonalSpot,
+        SchemeVariant::Vibrant => noctalia::Scheme::Vibrant,
+        SchemeVariant::Expressive => noctalia::Scheme::Expressive,
+        SchemeVariant::Fidelity => noctalia::Scheme::Content,
+        SchemeVariant::FruitSalad => noctalia::Scheme::FruitSalad,
+        SchemeVariant::Monochrome => noctalia::Scheme::Monochrome,
+        SchemeVariant::Neutral => noctalia::Scheme::Neutral,
+        SchemeVariant::Content => noctalia::Scheme::Seeded,
+        SchemeVariant::Rainbow => noctalia::Scheme::Rainbow,
+    }
+}
+
+/// Builds a Material 3 scheme from a seed with noctalia's port of the
+/// dynamic-scheme resolver and maps the noctalia tokens onto Mandara tokens.
 pub fn palette_from_seed(seed: Color, variant: SchemeVariant, is_dark: bool) -> MandaraPalette {
-    let dynamic = DynamicScheme::by_variant(to_rgb(seed), &variant.to_material(), is_dark, None);
-    let scheme = Scheme::from(dynamic);
-    palette_from_scheme(&scheme, is_dark, format!("Dynamic · {}", variant.display_name()))
+    let generated = noctalia::generate_from_seed(to_argb(seed), noctalia_scheme(variant));
+    let tokens = if is_dark { &generated.dark } else { &generated.light };
+    let palettes = noctalia::tonal_palettes(to_argb(seed), noctalia_scheme(variant), is_dark);
+    palette_from_noctalia(tokens, is_dark, format!("Dynamic · {}", variant.display_name()), palettes)
+}
+
+/// Maps a noctalia token map onto the Mandara semantic palette.
+pub fn palette_from_noctalia(
+    tokens: &noctalia::TokenMap,
+    is_dark: bool,
+    name: String,
+    palettes: noctalia::TonalPaletteSet,
+) -> MandaraPalette {
+    let c = |key: &str| from_argb(tokens.get(key).copied().unwrap_or(0xff42_85f4));
+    let primary = c("primary");
+    let surface_base = c("surface");
+    let rim_light = Color::oklcha(
+        pick(RIM_LIGHT_L, is_dark),
+        (primary.chroma() * RIM_LIGHT_CHROMA_SHARE).min(RIM_LIGHT_CHROMA_MAX),
+        primary.hue(),
+        pick(RIM_LIGHT_ALPHA, is_dark),
+    );
+    let rim_shadow = Color::oklcha(pick(RIM_SHADOW_L, is_dark), surface_base.chroma() * RIM_SHADOW_CHROMA_SHARE, surface_base.hue(), pick(RIM_SHADOW_ALPHA, is_dark));
+    let status = |hex: &str| {
+        let base = Color::hex(hex);
+        let base = if is_dark { base } else { base.lighten(-STATUS_LIGHT_THEME_DARKEN) };
+        base.harmonize_toward(primary).gamut_mapped()
+    };
+    let error = c("error");
+    MandaraPalette {
+        name: name.into(),
+        is_dark,
+        surface_dim: c("surface_dim"),
+        surface_base,
+        surface_container_low: c("surface_container_low"),
+        surface_container: c("surface_container"),
+        surface_container_high: c("surface_container_high"),
+        surface_glass_tint: surface_base.with_alpha(GLASS_TINT_ALPHA),
+        specular_rim_light: rim_light,
+        specular_rim_shadow: rim_shadow,
+        on_surface: c("on_surface"),
+        on_surface_variant: c("on_surface_variant"),
+        outline: c("outline"),
+        error,
+        surface_variant: c("surface_variant"),
+        primary_fixed_dim: c("primary_fixed_dim"),
+        secondary_fixed_dim: c("secondary_fixed_dim"),
+        primary,
+        on_primary: c("on_primary"),
+        primary_container: c("primary_container"),
+        primary_glow: glow_for(primary, is_dark),
+        secondary: c("secondary"),
+        tertiary: c("tertiary"),
+        accent_gradient_start: primary,
+        accent_gradient_end: accent_gradient_end_for(primary),
+        urgent_coral: error.mix(status(STATUS_CORAL), CORAL_MIX),
+        success_emerald: status(STATUS_EMERALD),
+        warning_amber: status(STATUS_AMBER),
+        m3_palette: Some(std::sync::Arc::new(crate::palette::M3Palette {
+            tokens: tokens
+                .iter()
+                .map(|(key, &argb)| (key.clone(), from_argb(argb)))
+                .collect(),
+            palettes,
+        })),
+        terminal_colors: crate::palette::TerminalColors::Palette,
+        pure_black_dark: false,
+    }
 }
 
 /// Specular rim light: OKLCH lightness and alpha on dark / light themes,
@@ -266,6 +346,10 @@ pub fn palette_from_scheme(scheme: &Scheme, is_dark: bool, name: String) -> Mand
         on_surface: c(scheme.on_surface),
         on_surface_variant: c(scheme.on_surface_variant),
         outline: c(scheme.outline),
+        error: c(scheme.error),
+        surface_variant: c(scheme.surface_variant),
+        primary_fixed_dim: c(scheme.primary_fixed_dim),
+        secondary_fixed_dim: c(scheme.secondary_fixed_dim),
         primary,
         on_primary: c(scheme.on_primary),
         primary_container: c(scheme.primary_container),
@@ -277,6 +361,9 @@ pub fn palette_from_scheme(scheme: &Scheme, is_dark: bool, name: String) -> Mand
         urgent_coral: c(scheme.error).mix(status(STATUS_CORAL), CORAL_MIX),
         success_emerald: status(STATUS_EMERALD),
         warning_amber: status(STATUS_AMBER),
+        m3_palette: None,
+        terminal_colors: crate::palette::TerminalColors::Palette,
+        pure_black_dark: false,
     }
 }
 
@@ -389,8 +476,48 @@ mod tests {
             DynamicImage::ImageRgb8(image::RgbImage::from_pixel(257, 129, image::Rgb([20, 120, 200]))),
             DynamicImage::ImageLuma8(image::GrayImage::from_pixel(257, 129, image::Luma([120]))),
         ] {
-            let expected = seeds_from_thumbnail(&image.thumbnail(SAMPLE_EDGE, SAMPLE_EDGE).to_rgba8(), 4).unwrap();
+            let expected = seeds_from_112(&image.resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle).to_rgba8(), 4).unwrap();
             assert_eq!(extract_seeds_from_image(&image, 4).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn vibrant_and_expressive_keep_their_own_m3_palettes() {
+        use material_colors::dynamic_color::dynamic_scheme::DynamicScheme;
+        use material_colors::dynamic_color::variant::Variant;
+        let seed = Color::hex("#8a5cc7");
+        let [r, g, b, _] = seed.to_rgba8();
+        let rgb = Rgb::new(r, g, b);
+        let rgb_of = |c: Rgb| [c.red, c.green, c.blue];
+        // Noctalia's Content stands in for Fidelity and already differs from
+        // material-colors' Fidelity tertiary; the other styles stay exact.
+        for (variant, old_variant) in [
+            (SchemeVariant::TonalSpot, Variant::TonalSpot),
+            (SchemeVariant::Vibrant, Variant::Vibrant),
+            (SchemeVariant::Expressive, Variant::Expressive),
+            (SchemeVariant::FruitSalad, Variant::FruitSalad),
+            (SchemeVariant::Monochrome, Variant::Monochrome),
+        ] {
+            for dark in [true, false] {
+                let p = palette_from_seed(seed, variant, dark);
+                let old = Scheme::from(DynamicScheme::by_variant(rgb, &old_variant, dark, None));
+                assert_eq!(p.primary.to_rgba8()[..3], rgb_of(old.primary), "{variant:?} dark={dark} primary");
+                assert_eq!(p.secondary.to_rgba8()[..3], rgb_of(old.secondary), "{variant:?} dark={dark} secondary");
+                assert_eq!(p.tertiary.to_rgba8()[..3], rgb_of(old.tertiary), "{variant:?} dark={dark} tertiary");
+                assert!(p.m3_palette.is_some(), "{variant:?} keeps the full token set");
+            }
+        }
+        for dark in [true, false] {
+            let sig = |v| {
+                let p = palette_from_seed(seed, v, dark);
+                [p.primary, p.secondary, p.tertiary]
+            };
+            let spot = sig(SchemeVariant::TonalSpot);
+            let vibrant = sig(SchemeVariant::Vibrant);
+            let expressive = sig(SchemeVariant::Expressive);
+            assert_ne!(spot, vibrant);
+            assert_ne!(spot, expressive);
+            assert_ne!(vibrant, expressive);
         }
     }
 

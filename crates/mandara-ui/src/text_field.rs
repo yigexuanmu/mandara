@@ -1611,6 +1611,8 @@ mod tests {
                 mandara_theme::ThemeSource::default(),
                 true,
                 mandara_theme::PaletteAdjustments::default(),
+                mandara_theme::TerminalColors::default(),
+                false,
                 cx,
             );
         });

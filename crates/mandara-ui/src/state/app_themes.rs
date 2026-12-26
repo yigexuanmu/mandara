@@ -187,6 +187,8 @@ fn inputs(palette: mandara_theme::MandaraPalette, cx: &App) -> Inputs {
         adjustments: *engine.adjustments(),
         integrations: cfg.integrations.clone(),
         font_family: cfg.typography.ui_font.clone(),
+        corner_radius_scale: cfg.style.radius_scale,
+        popup_borders: cfg.style.borders,
         image,
         refresh: false,
         undo_only: None,

@@ -1,7 +1,10 @@
 //! CAM16/HCT Material 3 bridge: wallpaper / album-art quantization and
 //! dynamic tonal schemes mapped onto Mandara tokens.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use material_colors::color::Rgb;
 use material_colors::hct::Hct;
@@ -133,12 +136,16 @@ fn seeds_from_112(thumb: &image::RgbaImage, count: usize) -> Result<Vec<SeedColo
     if thumb.pixels().all(|p| p.0[3] == 0) {
         return Err(ExtractError::Empty);
     }
-    let pixels: Vec<[u8; 3]> = thumb.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
-    let mut rgb112 = Vec::with_capacity(pixels.len() * 3);
-    for p in &pixels {
-        rgb112.extend_from_slice(p);
+    let mut rgb112 = Vec::with_capacity(thumb.pixels().len() * 3);
+    for p in thumb.pixels() {
+        rgb112.extend_from_slice(&p.0[..3]);
     }
-    let ranked = noctalia::ranked_seeds(&rgb112);
+    seeds_from_rgb112(&rgb112, count)
+}
+
+fn seeds_from_rgb112(rgb112: &[u8], count: usize) -> Result<Vec<SeedColor>, ExtractError> {
+    let pixels: Vec<[u8; 3]> = rgb112.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let ranked = noctalia::ranked_seeds(rgb112);
     if ranked.is_empty() {
         return Err(ExtractError::Empty);
     }
@@ -180,17 +187,73 @@ fn seeds_from_112(thumb: &image::RgbaImage, count: usize) -> Result<Vec<SeedColo
     Ok(seeds)
 }
 
+/// Cache of the 112×112 triangle buffer for a wallpaper, keyed by path,
+/// file length and modification time. Decoding a multi-megapixel wallpaper
+/// and resizing it to 112×112 costs ~100 ms (more than 200 ms in debug
+/// builds); the same wallpaper is re-queried on every dark/light switch,
+/// every Studio preview and every app-theme export. Keeping the small
+/// `112*112*3` byte buffer makes those repeats nearly free while staying
+/// bit-identical to noctalia's pipeline.
+#[derive(Eq, Hash, PartialEq)]
+struct ThumbKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+static THUMB_CACHE: OnceLock<Mutex<HashMap<ThumbKey, Vec<u8>>>> = OnceLock::new();
+
+/// Returns the cached 112×112 RGB buffer for `path`, if the file is unchanged.
+fn cached_rgb112(path: &Path) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(path).ok()?;
+    let key = ThumbKey { path: path.to_path_buf(), len: meta.len(), modified: meta.modified().ok() };
+    THUMB_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()?
+        .get(&key)
+        .cloned()
+}
+
+fn remember_rgb112(path: &Path, rgb: Vec<u8>) {
+    let Ok(meta) = std::fs::metadata(path) else { return };
+    let key = ThumbKey { path: path.to_path_buf(), len: meta.len(), modified: meta.modified().ok() };
+    let Ok(mut cache) = THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() else { return };
+    // Bound the cache to a handful of wallpapers (each buffer is ~37 KB).
+    if cache.len() >= 16 && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, rgb);
+}
+
 /// Decodes `path` and extracts its seed colors using noctalia's pipeline.
 /// Video wallpapers (`.webm`, `.mkv`, `.ivf`) use a representative frame.
 pub fn extract_seeds(path: &Path, count: usize) -> Result<Vec<SeedColor>, ExtractError> {
-    let thumb = if mandara_media::is_video(path) {
-        let frame = mandara_media::representative_frame(path).map_err(|reason| ExtractError::Video { path: path.display().to_string(), reason })?;
-        image::DynamicImage::ImageRgba8(frame).resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle).to_rgba8()
-    } else {
-        let img = open_shared(path).map_err(|source| ExtractError::Decode { path: path.display().to_string(), source })?;
-        img.resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle).to_rgba8()
+    let thumb = match cached_rgb112(path) {
+        Some(rgb) => rgb,
+        None => {
+            let rgba = if mandara_media::is_video(path) {
+                let frame = mandara_media::representative_frame(path).map_err(|reason| ExtractError::Video { path: path.display().to_string(), reason })?;
+                image::DynamicImage::ImageRgba8(frame)
+                    .resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle)
+                    .to_rgba8()
+            } else {
+                let img = open_shared(path).map_err(|source| ExtractError::Decode { path: path.display().to_string(), source })?;
+                img.resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, image::imageops::FilterType::Triangle)
+                    .to_rgba8()
+            };
+            if rgba.pixels().all(|p| p.0[3] == 0) {
+                return Err(ExtractError::Empty);
+            }
+            let mut rgb = Vec::with_capacity(rgba.pixels().len() * 3);
+            for p in rgba.pixels() {
+                rgb.extend_from_slice(&p.0[..3]);
+            }
+            remember_rgb112(path, rgb.clone());
+            rgb
+        }
     };
-    seeds_from_112(&thumb, count)
+    seeds_from_rgb112(&thumb, count)
 }
 
 fn to_argb(c: Color) -> u32 {
@@ -461,6 +524,22 @@ mod tests {
         let top = seeds[0];
         assert!((200.0..280.0).contains(&top.color.hue()), "top hue {}", top.color.hue());
         assert!(top.proportion > 0.5);
+    }
+
+    #[test]
+    fn repeated_extract_seeds_uses_the_cached_buffer_identically() {
+        let dir = std::env::temp_dir().join(format!("mandara-seed-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallpaper.png");
+        let img = split_image([20, 120, 200], [220, 60, 40], 0.4);
+        img.save(&path).unwrap();
+        let first = extract_seeds(&path, 4).unwrap();
+        let second = extract_seeds(&path, 4).unwrap();
+        assert_eq!(first, second, "cached reads must return bit-identical seeds");
+        let from_image = extract_seeds_from_image(&img, 4).unwrap();
+        assert_eq!(first, from_image, "cached path must match the direct image path");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]
